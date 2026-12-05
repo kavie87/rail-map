@@ -511,8 +511,17 @@ function renderLines() {
 
 function renderTrains() {
   const visible = state.vehicles.filter((vehicle) => {
-    if (!trainMatches(vehicle)) return false;
     if (state.fleet && fleetOf(vehicle) !== state.fleet) return false;
+    if (state.hideStale && isStale(vehicle)) return false;
+    const query = state.query.trim().toLowerCase();
+    if (query && ![vehicle.run, vehicle.line, vehicle.name, vehicle.routeId, vehicle.label]
+      .some((part) => String(part || "").toLowerCase().includes(query))) return false;
+    // A chosen fleet lists every train in that group. Line checkboxes only
+    // narrow the list when All trains is selected.
+    if (!state.fleet) {
+      const onLine = vehicle.line ? state.lines.has(vehicle.line) : state.other;
+      if (!onLine) return false;
+    }
     return true;
   });
   const shown = visible.slice(0, 150);
