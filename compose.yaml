@@ -1,6 +1,7 @@
 services:
   rail-map:
     image: ghcr.io/kavie87/rail-map:latest
+    build: .
     ports:
       - "8787:8787"
     environment:

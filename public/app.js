@@ -41,7 +41,7 @@ function loadPrefs() {
     if (typeof prefs.other === "boolean") state.other = prefs.other;
     if (typeof prefs.hideStale === "boolean") state.hideStale = prefs.hideStale;
     if ((prefs.mapv === 2 || prefs.mapv === 3) && STYLES[prefs.basemap]) state.basemap = prefs.basemap;
-    if (["working", "intercity", "regional", "heritage", "unknown"].includes(prefs.fleet)) state.fleet = prefs.fleet;
+    if (["working", "intercity", "regional", "other", "heritage", "unknown"].includes(prefs.fleet)) state.fleet = prefs.fleet;
   } catch {
     /* keep defaults */
   }
@@ -339,17 +339,28 @@ function fleetOf(vehicle) {
   const route = (vehicle.routeId || "").toUpperCase();
   if (route.startsWith("CTY") || route.startsWith("4T")) return "regional";
   if (isHeritage(vehicle)) return "heritage";
+  if (isOtherWorking(vehicle)) return "other";
   return "unknown";
+}
+
+function isPlant(vehicle) {
+  const route = (vehicle.routeId || "").toUpperCase();
+  const label = vehicle.label || "";
+  if (route.startsWith("RTTA")) return true;
+  if (/^(WOLL|PKLA|OTFD|GFCar)/i.test(label)) return true;
+  return /\bloc\b/i.test(label);
 }
 
 function isHeritage(vehicle) {
   const trip = (vehicle.tripId || "").toLowerCase();
-  const route = (vehicle.routeId || "").toUpperCase();
-  const label = vehicle.label || "";
   if (!trip.startsWith("nontimetabled.")) return false;
-  if (route.startsWith("RTTA")) return false;
-  if (/^(WOLL|PKLA|OTFD|GFCar)/i.test(label)) return false;
-  return true;
+  return !isPlant(vehicle);
+}
+
+function isOtherWorking(vehicle) {
+  const trip = (vehicle.tripId || "").toLowerCase();
+  if (!trip.startsWith("nontimetabled.")) return false;
+  return isPlant(vehicle);
 }
 
 function popColour(hex) {
