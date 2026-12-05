@@ -99,6 +99,17 @@ function isStale(vehicle) {
 // These intercity lines continue a suburban colour. They sit on that
 // suburban line instead of being spread beside it.
 const SAME_SLOT = { SCO: "T4", CCN: "T9", SHL: "T8" };
+// Keep every line within a few pixels of the real track, where the trains are.
+// Slots that used to be far apart left the circles sitting in the gap.
+const PACKED_SLOT = {
+  T9: -2, CCN: -2,
+  T1: -1, BMT: -1,
+  T2: 0, HUN: 0, M: 0, L1: 0, L4: 0, NLR: 0, T7: 0,
+  T5: 1, L3: 1,
+  T8: 2, SHL: 2, L2: -1,
+  T3: 3, T4: -3, SCO: -3,
+  T6: 4,
+};
 
 function lineParts(geometry) {
   if (!geometry) return [];
@@ -172,7 +183,9 @@ function displayLines(features) {
   for (const feature of features) {
     const props = { ...feature.properties };
     const alongside = SAME_SLOT[props.line];
-    let slot = alongside != null && slots[alongside] != null ? slots[alongside] : props.slot;
+    const packedCode = alongside || props.line;
+    let slot = PACKED_SLOT[packedCode];
+    if (slot == null) slot = alongside != null && slots[alongside] != null ? slots[alongside] : props.slot;
     let parts = stitchParts(lineParts(feature.geometry));
     // The intercity line continues the suburban colour. Drop the copy that
     // sits beside the suburban line so the shared corridor is one stroke.
@@ -546,10 +559,10 @@ function offsetExpr() {
   // Slot spacing stays wider than the stroke, so four shared lines stay separate.
   return [
     "interpolate", ["linear"], ["zoom"],
-    10, ["*", ["get", "slot"], 3.2],
-    12, ["*", ["get", "slot"], 5],
-    14, ["*", ["get", "slot"], 6.5],
-    16, ["*", ["get", "slot"], 8],
+    10, ["*", ["get", "slot"], 1.8],
+    12, ["*", ["get", "slot"], 2.6],
+    14, ["*", ["get", "slot"], 3.4],
+    16, ["*", ["get", "slot"], 4],
   ];
 }
 
