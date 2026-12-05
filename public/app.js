@@ -363,6 +363,15 @@ function popColour(hex) {
   return `rgb(${red}, ${green}, ${blue})`;
 }
 
+function tripTitle(vehicle) {
+  const head = String(vehicle.headsign || vehicle.label || "").replace(/\s+/g, " ").trim();
+  const cleaned = head
+    .replace(/^\d{1,2}:\d{2}\s*(?:am|pm)?\s*/i, "")
+    .replace(new RegExp(`^\\(${String(vehicle.run).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)\\s*`), "")
+    .trim();
+  return cleaned || head || "Special working";
+}
+
 function colourFor(code, fallback) {
   const feature = lineFeatures.find((item) => item.properties.line === code);
   return feature ? feature.properties.color : (fallback || "#E6B325");
@@ -538,15 +547,19 @@ function renderTrains() {
   const rows = shown.map((vehicle) => {
     const colour = colourFor(vehicle.line, vehicle.color);
     const selected = vehicle.id === state.selectedId ? " selected" : "";
-    const title = vehicle.line ? `${vehicle.line} ${vehicle.name}` : vehicle.name;
-    const mark = vehicle.line
-      ? `<i class="badge" style="background:${esc(colour)}">${esc(vehicle.line)}</i>`
-      : `<i class="badge run">${esc(vehicle.run)}</i>`;
+    const when = esc(ago(vehicle.timestamp));
+    if (!vehicle.line) {
+      return `<button type="button" class="train plain${selected}" data-id="${esc(vehicle.id)}">
+        <i class="badge run">${esc(vehicle.run)}</i>
+        <span>${esc(tripTitle(vehicle))}</span>
+        <small>${when}</small>
+      </button>`;
+    }
     return `<button type="button" class="train${selected}" data-id="${esc(vehicle.id)}">
-      ${mark}
+      <i class="badge" style="background:${esc(colour)}">${esc(vehicle.line)}</i>
       <b>${esc(vehicle.run)}</b>
-      <span>${esc(title)}</span>
-      <small>${esc(ago(vehicle.timestamp))}</small>
+      <span>${esc(vehicle.line)} ${esc(vehicle.name)}</span>
+      <small>${when}</small>
     </button>`;
   }).join("");
   const more = visible.length > shown.length

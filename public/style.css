@@ -255,6 +255,7 @@ h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: 
 }
 
 .train { grid-template-columns: 42px 64px 1fr auto; }
+.train.plain { grid-template-columns: auto 1fr auto; }
 .badge {
   width: 26px;
   height: 18px;
@@ -269,10 +270,13 @@ h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: 
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
 }
 .badge.run {
-  width: 40px;
+  width: auto;
+  min-width: 36px;
+  max-width: 72px;
+  padding: 0 6px;
   background: #161616;
-  font-size: 8px;
-  letter-spacing: -0.04em;
+  font-size: 9px;
+  letter-spacing: -0.03em;
 }
 .dot {
   width: 10px;
