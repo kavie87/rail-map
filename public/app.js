@@ -99,16 +99,12 @@ function isStale(vehicle) {
 // These intercity lines continue a suburban colour. They sit on that
 // suburban line instead of being spread beside it.
 const SAME_SLOT = { SCO: "T4", CCN: "T9", SHL: "T8" };
-// Keep every line within a few pixels of the real track, where the trains are.
-// Slots that used to be far apart left the circles sitting in the gap.
+// Half a slot either side of the real track. Two colours sit against each
+// other on the map railway instead of leaving the tracks visible between them.
 const PACKED_SLOT = {
-  T9: -2, CCN: -2,
-  T1: -1, BMT: -1,
-  T2: 0, HUN: 0, M: 0, L1: 0, L4: 0, NLR: 0, T7: 0,
-  T5: 1, L3: 1,
-  T8: 2, SHL: 2, L2: -1,
-  T3: 3, T4: -3, SCO: -3,
-  T6: 4,
+  T1: -0.5, BMT: -0.5, T6: -0.5, L2: -0.5,
+  T2: 0, T4: 0, T7: 0, T8: 0, SCO: 0, SHL: 0, HUN: 0, M: 0, L1: 0, L4: 0, NLR: 0,
+  T5: 0.5, T9: 0.5, CCN: 0.5, T3: 0.5, L3: 0.5,
 };
 
 function lineParts(geometry) {
@@ -556,13 +552,13 @@ function setBanner() {
 
 function offsetExpr() {
   if (!state.spread) return 0;
-  // Slot spacing stays wider than the stroke, so four shared lines stay separate.
+    // One slot is about one stroke wide, so a ±0.5 pair meets on the track centre.
   return [
     "interpolate", ["linear"], ["zoom"],
-    10, ["*", ["get", "slot"], 1.8],
-    12, ["*", ["get", "slot"], 2.6],
-    14, ["*", ["get", "slot"], 3.4],
-    16, ["*", ["get", "slot"], 4],
+    10, ["*", ["get", "slot"], 2.2],
+    12, ["*", ["get", "slot"], 2.8],
+    14, ["*", ["get", "slot"], 3.6],
+    16, ["*", ["get", "slot"], 4.4],
   ];
 }
 
@@ -847,7 +843,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": "#070b10",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 2.4, 10, 4.4, 13, 7.2, 16, 11],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 2.2, 10, 3.4, 13, 5, 16, 6.2],
       "line-opacity": 0.8,
       "line-offset": offsetExpr(),
     },
@@ -859,7 +855,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": ["get", "color"],
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.3, 10, 2.6, 13, 4.6, 16, 7.2],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
       "line-opacity": 0.94,
       "line-offset": offsetExpr(),
     },
@@ -872,7 +868,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": ["get", "color"],
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.3, 10, 2.6, 13, 4.6, 16, 7.2],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
       "line-opacity": 0.94,
       "line-offset": offsetExpr(),
       "line-dasharray": [2, 1.6],
