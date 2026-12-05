@@ -11,7 +11,7 @@ const VISIBLE_KEY = "sydney-rail-visible";
 const PREFS_KEY = "sydney-rail-prefs";
 
 const state = {
-  spread: true,
+  spread: false,
   other: true,
   hideStale: false,
   basemap: "streets",
@@ -38,11 +38,10 @@ const $ = (id) => document.getElementById(id);
 function loadPrefs() {
   try {
     const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
-    if (typeof prefs.spread === "boolean") state.spread = prefs.spread;
     if (typeof prefs.other === "boolean") state.other = prefs.other;
     if (typeof prefs.hideStale === "boolean") state.hideStale = prefs.hideStale;
-    if (prefs.mapv === 2 && STYLES[prefs.basemap]) state.basemap = prefs.basemap;
-    if (["working", "intercity", "regional", "unknown"].includes(prefs.fleet)) state.fleet = prefs.fleet;
+    if ((prefs.mapv === 2 || prefs.mapv === 3) && STYLES[prefs.basemap]) state.basemap = prefs.basemap;
+    if (["working", "intercity", "regional", "heritage", "unknown"].includes(prefs.fleet)) state.fleet = prefs.fleet;
   } catch {
     /* keep defaults */
   }
@@ -55,7 +54,7 @@ function savePrefs() {
     hideStale: state.hideStale,
     basemap: state.basemap,
     fleet: state.fleet,
-    mapv: 2,
+    mapv: 3,
   }));
 }
 
@@ -337,8 +336,31 @@ function fleetOf(vehicle) {
   if (vehicle.group === "Intercity") return "intercity";
   if (vehicle.group === "Metro") return "metro";
   if (vehicle.group === "Light rail") return "lightrail";
-  if ((vehicle.routeId || "").toUpperCase().startsWith("CTY")) return "regional";
+  const route = (vehicle.routeId || "").toUpperCase();
+  if (route.startsWith("CTY") || route.startsWith("4T")) return "regional";
+  if (isHeritage(vehicle)) return "heritage";
   return "unknown";
+}
+
+function isHeritage(vehicle) {
+  const trip = (vehicle.tripId || "").toLowerCase();
+  const route = (vehicle.routeId || "").toUpperCase();
+  const label = vehicle.label || "";
+  if (!trip.startsWith("nontimetabled.")) return false;
+  if (route.startsWith("RTTA")) return false;
+  if (/^(WOLL|PKLA|OTFD|GFCar)/i.test(label)) return false;
+  return true;
+}
+
+function popColour(hex) {
+  const raw = String(hex || "#E6B325").replace("#", "");
+  const value = Number.parseInt(raw, 16);
+  if (!Number.isFinite(value) || raw.length !== 6) return "#ffd56a";
+  const lift = (channel) => Math.round(channel + (255 - channel) * 0.42);
+  const red = lift((value >> 16) & 255);
+  const green = lift((value >> 8) & 255);
+  const blue = lift(value & 255);
+  return `rgb(${red}, ${green}, ${blue})`;
 }
 
 function colourFor(code, fallback) {
@@ -651,7 +673,7 @@ function delayLabel(seconds) {
 function fillFacts(vehicle) {
   $("fact-head").textContent = vehicle.headsign || vehicle.label || "Working";
   $("fact-run").textContent = vehicle.run || "—";
-  $("fact-run").style.color = "";
+  $("fact-run").style.color = popColour(colourFor(vehicle.line, vehicle.color));
   const consist = vehicle.consist || "";
   $("fact-consist").textContent = consist.includes(".")
     ? consist.split(".").join(" · ")
@@ -1115,13 +1137,10 @@ function resetColours() {
 }
 
 function wire() {
-  $("spread").setAttribute("aria-pressed", state.spread ? "true" : "false");
   $("show-other").checked = state.other;
   $("hide-stale").checked = state.hideStale;
   $("basemap").value = state.basemap;
-  for (const button of document.querySelectorAll("#fleets button")) {
-    button.setAttribute("aria-pressed", button.dataset.fleet === state.fleet ? "true" : "false");
-  }
+  $("fleet").value = state.fleet;
 
   $("search").addEventListener("input", (event) => {
     state.query = event.target.value;
@@ -1135,21 +1154,10 @@ function wire() {
   $("view-network").addEventListener("click", () => {
     fit(boundsFor(() => true), 8);
   });
-  $("spread").addEventListener("click", () => {
-    state.spread = !state.spread;
-    $("spread").setAttribute("aria-pressed", state.spread ? "true" : "false");
-    savePrefs();
-    applyMap();
-  });
   $("basemap").addEventListener("change", (event) => setBasemap(event.target.value));
-  $("fleets").addEventListener("click", (event) => {
-    const button = event.target.closest("button");
-    if (!button || !button.dataset.fleet) return;
-    state.fleet = state.fleet === button.dataset.fleet ? "" : button.dataset.fleet;
+  $("fleet").addEventListener("change", (event) => {
+    state.fleet = event.target.value;
     savePrefs();
-    for (const item of document.querySelectorAll("#fleets button")) {
-      item.setAttribute("aria-pressed", item.dataset.fleet === state.fleet ? "true" : "false");
-    }
     renderTrains();
     applyMap();
   });

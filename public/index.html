@@ -6,7 +6,7 @@
   <title>Sydney Rail Map</title>
   <link rel="icon" href="favicon.svg">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <div id="app">
@@ -27,7 +27,14 @@
         <div class="tool-row">
           <button type="button" id="view-sydney">Sydney</button>
           <button type="button" id="view-network">Network</button>
-          <button type="button" id="spread" aria-pressed="true">Spread tracks</button>
+          <select id="fleet" aria-label="Which trains to show">
+            <option value="">All trains</option>
+            <option value="working">Working</option>
+            <option value="intercity">Intercity</option>
+            <option value="regional">Regional</option>
+            <option value="heritage">Heritage</option>
+            <option value="unknown">Unknown</option>
+          </select>
           <select id="basemap" aria-label="Base map">
             <option value="streets">Streets</option>
             <option value="light">Pale</option>
@@ -38,12 +45,6 @@
 
       <div id="lines" class="lines" aria-label="Train lines"></div>
 
-      <div id="fleets" class="fleets" role="group" aria-label="Which trains to show">
-        <button type="button" data-fleet="working" aria-pressed="false">Working</button>
-        <button type="button" data-fleet="intercity" aria-pressed="false">Intercity</button>
-        <button type="button" data-fleet="regional" aria-pressed="false">Regional</button>
-        <button type="button" data-fleet="unknown" aria-pressed="false">Unknown</button>
-      </div>
       <div class="train-bar">
         <h2>Trains</h2>
         <label><input type="checkbox" id="show-other" checked> Other</label>
@@ -96,6 +97,6 @@
   </dialog>
 
   <script src="vendor/maplibre-gl.js"></script>
-  <script src="app.js?v=20"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>
