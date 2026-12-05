@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sydney Rail Map</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css?v=6">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <header class="top">
+        <div class="brand">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <div>
+            <h1>Sydney Rail</h1>
+            <p>Lines in their real colours</p>
+          </div>
+        </div>
+        <button id="status" class="status" type="button">Loading</button>
+      </header>
+
+      <div class="tools">
+        <input id="search" type="search" placeholder="Search line or run" autocomplete="off" aria-label="Search lines and trains">
+        <div class="tool-row">
+          <button type="button" id="view-sydney">Sydney</button>
+          <button type="button" id="view-network">Network</button>
+          <button type="button" id="spread" aria-pressed="true">Spread tracks</button>
+          <select id="basemap" aria-label="Base map">
+            <option value="streets">Streets</option>
+            <option value="light">Pale</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="lines" class="lines" aria-label="Train lines"></div>
+
+      <div id="fleets" class="fleets" role="group" aria-label="Which trains to show">
+        <button type="button" data-fleet="working" aria-pressed="false">Working</button>
+        <button type="button" data-fleet="intercity" aria-pressed="false">Intercity</button>
+        <button type="button" data-fleet="regional" aria-pressed="false">Regional</button>
+        <button type="button" data-fleet="unknown" aria-pressed="false">Unknown</button>
+      </div>
+      <div class="train-bar">
+        <h2>Trains</h2>
+        <label><input type="checkbox" id="show-other" checked> Other</label>
+        <label><input type="checkbox" id="hide-stale"> Hide stale</label>
+        <span id="train-count"></span>
+      </div>
+      <div id="trains" class="trains"></div>
+      <p id="banner" class="banner" hidden></p>
+      <footer>
+        <button type="button" id="key-open">API key</button>
+        <button type="button" id="colours-reset">Official colours</button>
+        <p>Route shapes and colours © Transport for NSW, CC BY 4.0. Map data © OpenStreetMap contributors, OpenFreeMap.</p>
+      </footer>
+    </aside>
+    <div id="map" role="application" aria-label="Sydney rail map"></div>
+    <section id="detail" hidden>
+      <div class="detail-bar">
+        <dl class="facts">
+          <div><dt>Headsign</dt><dd id="fact-head">—</dd></div>
+          <div><dt>Run</dt><dd id="fact-run">—</dd></div>
+          <div><dt>Consist</dt><dd id="fact-consist">—</dd></div>
+          <div><dt>Cars</dt><dd id="fact-cars">—</dd></div>
+          <div><dt>Route</dt><dd id="fact-route">—</dd></div>
+          <div><dt>Position</dt><dd id="fact-position">—</dd></div>
+          <div><dt>Near</dt><dd id="fact-near">—</dd></div>
+          <div><dt>Bearing / speed</dt><dd id="fact-move">—</dd></div>
+          <div><dt>Last seen</dt><dd id="fact-seen">—</dd></div>
+        </dl>
+        <button type="button" id="detail-close" aria-label="Close train details">×</button>
+      </div>
+      <h2>Timetable</h2>
+      <ol id="timetable"></ol>
+    </section>
+  </div>
+
+  <dialog id="key-dialog">
+    <form id="key-form">
+      <h2>Live trains</h2>
+      <p>Live positions use your Transport for NSW API key. Sydney Trains v2 covers the electrified network. The NSW TrainLink vehicle-positions feed covers intercity and regional trains. Paste the key here. It stays in <code>config.json</code> on this computer.</p>
+      <label>API key
+        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="apikey value">
+      </label>
+      <div class="dialog-actions">
+        <button type="submit">Save</button>
+        <button type="button" id="key-clear">Remove</button>
+        <button type="button" id="key-cancel">Close</button>
+      </div>
+      <p class="hint"><a href="https://opendata.transport.nsw.gov.au/" target="_blank" rel="noreferrer">opendata.transport.nsw.gov.au</a></p>
+    </form>
+  </dialog>
+
+  <script src="vendor/maplibre-gl.js"></script>
+  <script src="app.js?v=17"></script>
+</body>
+</html>

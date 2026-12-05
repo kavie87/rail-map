@@ -1,0 +1,14 @@
+services:
+  rail-map:
+    image: ghcr.io/kavie87/rail-map:latest
+    ports:
+      - "8787:8787"
+    environment:
+      TFNSW_API_KEY: ${TFNSW_API_KEY:-}
+      CONFIG_PATH: /app/config/config.json
+    volumes:
+      - rail-config:/app/config
+    restart: unless-stopped
+
+volumes:
+  rail-config:

@@ -1,0 +1,1250 @@
+const STYLES = {
+  streets: "https://tiles.openfreemap.org/styles/liberty",
+  light: "https://tiles.openfreemap.org/styles/positron",
+  dark: "https://tiles.openfreemap.org/styles/dark",
+};
+
+const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "M", "L1", "L2", "L3", "L4", "LX", "NLR"];
+const GROUP_ORDER = ["Sydney Trains", "Intercity", "Metro", "Light rail"];
+const COLOUR_KEY = "sydney-rail-colours";
+const VISIBLE_KEY = "sydney-rail-visible";
+const PREFS_KEY = "sydney-rail-prefs";
+
+const state = {
+  spread: true,
+  other: true,
+  hideStale: false,
+  basemap: "streets",
+  query: "",
+  lines: new Set(),
+  vehicles: [],
+  hasKey: false,
+  message: "",
+  feedErrors: [],
+  fetchedAt: null,
+  selectedId: null,
+  fleet: "",
+};
+
+let lineFeatures = [];
+let catalog = [];
+let map;
+let mapReady = false;
+let popup;
+let eventsBound = false;
+
+const $ = (id) => document.getElementById(id);
+
+function loadPrefs() {
+  try {
+    const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+    if (typeof prefs.spread === "boolean") state.spread = prefs.spread;
+    if (typeof prefs.other === "boolean") state.other = prefs.other;
+    if (typeof prefs.hideStale === "boolean") state.hideStale = prefs.hideStale;
+    if (prefs.mapv === 2 && STYLES[prefs.basemap]) state.basemap = prefs.basemap;
+    if (["working", "intercity", "regional", "unknown"].includes(prefs.fleet)) state.fleet = prefs.fleet;
+  } catch {
+    /* keep defaults */
+  }
+}
+
+function savePrefs() {
+  localStorage.setItem(PREFS_KEY, JSON.stringify({
+    spread: state.spread,
+    other: state.other,
+    hideStale: state.hideStale,
+    basemap: state.basemap,
+    fleet: state.fleet,
+    mapv: 2,
+  }));
+}
+
+function colourOverrides() {
+  try {
+    return JSON.parse(localStorage.getItem(COLOUR_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+}
+
+function validColour(value) {
+  return /^#[0-9a-fA-F]{6}$/.test(value || "");
+}
+
+function ago(unixSeconds) {
+  if (!unixSeconds) return "time unknown";
+  const seconds = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));
+  if (seconds < 15) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.round(minutes / 60)}h ago`;
+}
+
+function isStale(vehicle) {
+  if (!vehicle.timestamp) return false;
+  return Date.now() / 1000 - vehicle.timestamp > 30 * 60;
+}
+
+// These intercity lines continue a suburban colour. They sit on that
+// suburban line instead of being spread beside it.
+const SAME_SLOT = { SCO: "T4", CCN: "T9", SHL: "T8" };
+
+function lineParts(geometry) {
+  if (!geometry) return [];
+  if (geometry.type === "LineString") return [geometry.coordinates];
+  if (geometry.type === "MultiLineString") return geometry.coordinates;
+  return [];
+}
+
+// MapLibre offsets to the right of the drawn direction, so a return trip
+// lands on the other side of the same track and one colour looks like two.
+function orientNorth(coords) {
+  const start = coords[0];
+  const end = coords[coords.length - 1];
+  if (end[1] < start[1] || (end[1] === start[1] && end[0] < start[0])) {
+    return coords.slice().reverse();
+  }
+  return coords;
+}
+
+function coordKey(coords) {
+  let key = "";
+  for (let i = 0; i < coords.length; i++) {
+    key += coords[i][0].toFixed(4) + "," + coords[i][1].toFixed(4) + ";";
+  }
+  return key;
+}
+
+function extremeLat(features, code, which) {
+  let value = null;
+  for (const feature of features) {
+    if (feature.properties.line !== code) continue;
+    for (const part of lineParts(feature.geometry)) {
+      for (const coord of part) {
+        const lat = coord[1];
+        if (value == null || (which === "min" ? lat < value : lat > value)) value = lat;
+      }
+    }
+  }
+  return value;
+}
+
+function clipLat(coords, keep) {
+  const parts = [];
+  let current = [];
+  for (const coord of coords) {
+    if (keep(coord[1])) current.push(coord);
+    else if (current.length >= 2) {
+      parts.push(current);
+      current = [];
+    } else {
+      current = [];
+    }
+  }
+  if (current.length >= 2) parts.push(current);
+  return parts;
+}
+
+function displayLines(features) {
+  const slots = {};
+  const colour = {};
+  for (const feature of features) {
+    const code = feature.properties.line;
+    if (slots[code] == null) slots[code] = feature.properties.slot;
+    if (colour[code] == null) colour[code] = feature.properties.color;
+  }
+  const t4South = extremeLat(features, "T4", "min");
+  const t9North = extremeLat(features, "T9", "max");
+  const t8South = extremeLat(features, "T8", "min");
+  const seen = new Set();
+  const out = [];
+  for (const feature of features) {
+    const props = { ...feature.properties };
+    const alongside = SAME_SLOT[props.line];
+    let slot = alongside != null && slots[alongside] != null ? slots[alongside] : props.slot;
+    let parts = stitchParts(lineParts(feature.geometry));
+    // The intercity line continues the suburban colour. Drop the copy that
+    // sits beside the suburban line so the shared corridor is one stroke.
+    if (props.line === "SCO" && t4South != null) {
+      props.color = colour.T4 || props.color;
+      parts = parts.flatMap((part) => clipLat(part, (lat) => lat <= t4South + 0.004));
+    } else if (props.line === "CCN" && t9North != null) {
+      parts = parts.flatMap((part) => clipLat(part, (lat) => lat >= t9North - 0.004));
+    } else if (props.line === "SHL" && t8South != null) {
+      parts = parts.flatMap((part) => clipLat(part, (lat) => lat <= t8South + 0.004));
+    }
+    if (props.line === "T7") {
+      const variant = `${props.variant || ""} ${props.route_id || ""}`;
+      if (/Blacktown/i.test(variant)) continue;
+      // One spur from the main line at Lidcombe to Olympic Park station.
+      // The source shape is the balloon loop the trains turn around on.
+      parts = [[[151.0558, -33.8634], [151.0694, -33.8468]]];
+      slot = 0;
+    }
+    for (const part of parts) {
+      if (!part || part.length < 2) continue;
+      const coords = orientNorth(part);
+      const key = props.line + "|" + coordKey(coords);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        type: "Feature",
+        properties: { ...props, slot },
+        geometry: { type: "LineString", coordinates: coords },
+      });
+    }
+  }
+  return collapseColours(out);
+}
+
+// Join short pieces of one route that meet, so a line is not a row of dashes.
+function stitchParts(parts) {
+  const pool = parts.filter((part) => part && part.length >= 2).map((part) => part.slice());
+  const chains = [];
+  while (pool.length) {
+    let chain = pool.pop();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      let best = null;
+      for (let i = 0; i < pool.length; i++) {
+        const other = pool[i];
+        const ends = [
+          [chain[chain.length - 1], other[0], "append", false],
+          [chain[chain.length - 1], other[other.length - 1], "append", true],
+          [chain[0], other[other.length - 1], "prepend", false],
+          [chain[0], other[0], "prepend", true],
+        ];
+        for (const [a, b, how, flip] of ends) {
+          const distance = metres(a, b);
+          if (distance > 50) continue;
+          if (!best || distance < best.distance) best = { i, how, flip, distance };
+        }
+      }
+      if (!best) break;
+      let other = pool.splice(best.i, 1)[0];
+      if (best.flip) other = other.slice().reverse();
+      chain = best.how === "append" ? chain.concat(other.slice(1)) : other.concat(chain.slice(1));
+      grew = true;
+    }
+    if (chain.length >= 2) chains.push(chain);
+  }
+  return chains;
+}
+
+function metres(a, b) {
+  const dy = (a[1] - b[1]) * 111320;
+  const dx = (a[0] - b[0]) * 93000;
+  return Math.hypot(dx, dy);
+}
+
+function cellKey(coord) {
+  return `${Math.round(coord[0] * 800)}:${Math.round(coord[1] * 800)}`;
+}
+
+function remember(cells, coords) {
+  for (let i = 1; i < coords.length; i++) {
+    const segment = [coords[i - 1], coords[i]];
+    for (const point of segment) {
+      const key = cellKey(point);
+      let bucket = cells.get(key);
+      if (!bucket) cells.set(key, bucket = []);
+      bucket.push(segment);
+    }
+  }
+}
+
+function besideKept(coord, cells) {
+  const cx = Math.round(coord[0] * 800);
+  const cy = Math.round(coord[1] * 800);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const bucket = cells.get(`${cx + dx}:${cy + dy}`);
+      if (!bucket) continue;
+      for (const [a, b] of bucket) {
+        const vx = b[0] - a[0];
+        const vy = b[1] - a[1];
+        const len = vx * vx + vy * vy;
+        let t = 0;
+        if (len > 0) {
+          t = ((coord[0] - a[0]) * vx + (coord[1] - a[1]) * vy) / len;
+          t = Math.max(0, Math.min(1, t));
+        }
+        if (metres(coord, [a[0] + vx * t, a[1] + vy * t]) <= 55) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function coveredShare(coords, cells) {
+  const step = Math.max(1, Math.floor(coords.length / 30));
+  let samples = 0;
+  let hits = 0;
+  for (let i = 0; i < coords.length; i += step) {
+    samples += 1;
+    if (besideKept(coords[i], cells)) hits += 1;
+  }
+  return samples ? hits / samples : 0;
+}
+
+// Several route variants share one colour. Keep a whole stroke, and drop a
+// later one only when it already lies along a stroke we kept. Cutting the
+// middle out leaves gaps.
+function collapseColours(features) {
+  const groups = new Map();
+  for (const feature of features) {
+    const color = feature.properties.color;
+    if (!groups.has(color)) groups.set(color, []);
+    groups.get(color).push(feature);
+  }
+  const out = [];
+  for (const group of groups.values()) {
+    group.sort((a, b) => b.geometry.coordinates.length - a.geometry.coordinates.length);
+    const cells = new Map();
+    for (const feature of group) {
+      const coords = feature.geometry.coordinates;
+      if (cells.size && coveredShare(coords, cells) >= 0.82) continue;
+      remember(cells, coords);
+      out.push(feature);
+    }
+  }
+  return out;
+}
+
+function fleetOf(vehicle) {
+  if (vehicle.group === "Sydney Trains") return "working";
+  if (vehicle.group === "Intercity") return "intercity";
+  if (vehicle.group === "Metro") return "metro";
+  if (vehicle.group === "Light rail") return "lightrail";
+  if ((vehicle.routeId || "").toUpperCase().startsWith("CTY")) return "regional";
+  return "unknown";
+}
+
+function colourFor(code, fallback) {
+  const feature = lineFeatures.find((item) => item.properties.line === code);
+  return feature ? feature.properties.color : (fallback || "#E6B325");
+}
+
+function eachCoord(geometry, visit) {
+  const walk = (coords) => {
+    if (!coords) return;
+    if (typeof coords[0] === "number") {
+      const lon = coords[0];
+      const lat = coords[1];
+      if (lon < 140 || lon > 154 || lat < -38 || lat > -28) return;
+      visit(coords);
+      return;
+    }
+    coords.forEach(walk);
+  };
+  walk(geometry && geometry.coordinates);
+}
+
+function boundsFor(predicate) {
+  const bounds = new maplibregl.LngLatBounds();
+  let any = false;
+  for (const feature of lineFeatures) {
+    if (!predicate(feature)) continue;
+    eachCoord(feature.geometry, (coord) => {
+      bounds.extend(coord);
+      any = true;
+    });
+  }
+  return any ? bounds : null;
+}
+
+function lineMatchesQuery(line) {
+  const query = state.query.trim().toLowerCase();
+  if (!query) return true;
+  return line.code.toLowerCase().includes(query) || line.name.toLowerCase().includes(query) || line.group.toLowerCase().includes(query);
+}
+
+function trainMatches(vehicle) {
+  if (state.hideStale && isStale(vehicle)) return false;
+  const onLine = vehicle.line ? state.lines.has(vehicle.line) : state.other;
+  if (!onLine) return false;
+  const query = state.query.trim().toLowerCase();
+  if (!query) return true;
+  return [vehicle.run, vehicle.line, vehicle.name, vehicle.routeId, vehicle.label]
+    .some((part) => String(part || "").toLowerCase().includes(query));
+}
+
+function buildCatalog(features) {
+  const overrides = colourOverrides();
+  const byCode = new Map();
+  for (const feature of features) {
+    const props = feature.properties;
+    props.official = props.color;
+    if (validColour(overrides[props.line])) props.color = overrides[props.line];
+    if (!byCode.has(props.line)) {
+      byCode.set(props.line, {
+        code: props.line,
+        name: props.name,
+        group: props.group,
+        color: props.color,
+        official: props.official,
+      });
+    }
+  }
+  return [...byCode.values()].sort((a, b) => {
+    const ai = ORDER.indexOf(a.code);
+    const bi = ORDER.indexOf(b.code);
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+  });
+}
+
+function restoreVisible() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(VISIBLE_KEY) || "null");
+  } catch {
+    saved = null;
+  }
+  state.lines = new Set(catalog.map((line) => line.code));
+  if (Array.isArray(saved)) {
+    state.lines = new Set(saved.filter((code) => catalog.some((line) => line.code === code)));
+    // A saved list from before L4 existed would hide the new line.
+    if (!localStorage.getItem("sydney-rail-l4") && catalog.some((line) => line.code === "L4")) {
+      state.lines.add("L4");
+      saveVisible();
+    }
+  }
+  if (catalog.some((line) => line.code === "L4")) localStorage.setItem("sydney-rail-l4", "1");
+}
+
+function saveVisible() {
+  localStorage.setItem(VISIBLE_KEY, JSON.stringify([...state.lines]));
+}
+
+function lineCounts() {
+  const counts = new Map();
+  for (const vehicle of state.vehicles) {
+    if (!vehicle.line || (state.hideStale && isStale(vehicle))) continue;
+    counts.set(vehicle.line, (counts.get(vehicle.line) || 0) + 1);
+  }
+  return counts;
+}
+
+function updateCounts() {
+  const counts = lineCounts();
+  document.querySelectorAll(".line").forEach((row) => {
+    const em = row.querySelector("em");
+    if (em) em.textContent = String(counts.get(row.dataset.line) || 0);
+  });
+}
+
+function renderLines() {
+  const query = state.query.trim().toLowerCase();
+  const matched = query ? catalog.filter(lineMatchesQuery) : null;
+  const dimming = !!(matched && matched.length);
+  const counts = lineCounts();
+
+  const groups = [];
+  for (const name of GROUP_ORDER) {
+    const lines = catalog.filter((line) => line.group === name);
+    if (lines.length) groups.push([name, lines]);
+  }
+  const known = new Set(GROUP_ORDER);
+  const extra = catalog.filter((line) => !known.has(line.group));
+  if (extra.length) groups.push(["Other", extra]);
+
+  $("lines").innerHTML = groups.map(([name, lines]) => {
+    const rows = lines.map((line) => {
+      const hidden = dimming && !matched.some((item) => item.code === line.code);
+      const checked = state.lines.has(line.code) ? "checked" : "";
+      return `<div class="line${hidden ? " dim" : ""}" data-line="${esc(line.code)}">
+        <input type="checkbox" data-line="${esc(line.code)}" ${checked} aria-label="Show ${esc(line.code)}">
+        <input class="swatch" type="color" value="${esc(line.color)}" data-colour="${esc(line.code)}" title="Colour for ${esc(line.code)}" aria-label="${esc(line.code)} colour">
+        <button type="button" class="line-name" data-fit="${esc(line.code)}">
+          <b>${esc(line.code)}</b>
+          <span>${esc(line.name)}</span>
+        </button>
+        <em>${counts.get(line.code) || 0}</em>
+      </div>`;
+    }).join("");
+    return `<button type="button" class="group-btn" data-group="${esc(name)}">${esc(name)}</button>${rows}`;
+  }).join("");
+}
+
+function renderTrains() {
+  const visible = state.vehicles.filter((vehicle) => {
+    if (!trainMatches(vehicle)) return false;
+    if (state.fleet && fleetOf(vehicle) !== state.fleet) return false;
+    return true;
+  });
+  const shown = visible.slice(0, 150);
+  const count = $("train-count");
+  count.textContent = state.hasKey ? `${visible.length}` : "";
+  if (!state.hasKey) {
+    $("trains").innerHTML = `<p class="empty">The coloured lines are on the map. Add an API key to drop live trains onto them.</p>`;
+    return;
+  }
+  if (!shown.length) {
+    $("trains").innerHTML = `<p class="empty">${esc(state.message || "No trains match this view.")}</p>`;
+    return;
+  }
+  const rows = shown.map((vehicle) => {
+    const colour = colourFor(vehicle.line, vehicle.color);
+    const selected = vehicle.id === state.selectedId ? " selected" : "";
+    const title = vehicle.line ? `${vehicle.line} ${vehicle.name}` : vehicle.name;
+    const mark = vehicle.line
+      ? `<i class="badge" style="background:${esc(colour)}">${esc(vehicle.line)}</i>`
+      : `<i class="badge run">${esc(vehicle.run)}</i>`;
+    return `<button type="button" class="train${selected}" data-id="${esc(vehicle.id)}">
+      ${mark}
+      <b>${esc(vehicle.run)}</b>
+      <span>${esc(title)}</span>
+      <small>${esc(ago(vehicle.timestamp))}</small>
+    </button>`;
+  }).join("");
+  const more = visible.length > shown.length
+    ? `<p class="more">Showing ${shown.length} of ${visible.length}. Search to narrow the list.</p>`
+    : "";
+  $("trains").innerHTML = rows + more;
+}
+
+function setStatus() {
+  const button = $("status");
+  button.className = "status";
+  if (!state.hasKey) {
+    button.textContent = "Map only";
+    button.classList.add("wait");
+    return;
+  }
+  if (state.feedErrors.length && !state.vehicles.length) {
+    button.textContent = "Feed problem";
+    button.classList.add("bad");
+    return;
+  }
+  button.textContent = `Live · ${state.vehicles.length}`;
+  button.classList.add("live");
+}
+
+function setBanner() {
+  const banner = $("banner");
+  const parts = [];
+  if (state.message && state.hasKey && !state.vehicles.length) parts.push(state.message);
+  if (state.feedErrors.length) parts.push(state.feedErrors.join(" · "));
+  banner.hidden = parts.length === 0;
+  banner.textContent = parts.join(" ");
+}
+
+function offsetExpr() {
+  if (!state.spread) return 0;
+  // Slot spacing stays wider than the stroke, so four shared lines stay separate.
+  return [
+    "interpolate", ["linear"], ["zoom"],
+    10, ["*", ["get", "slot"], 3.2],
+    12, ["*", ["get", "slot"], 5],
+    14, ["*", ["get", "slot"], 6.5],
+    16, ["*", ["get", "slot"], 8],
+  ];
+}
+
+function lineFilter() {
+  const visible = [...state.lines];
+  if (!visible.length) return ["==", ["get", "line"], ""];
+  return ["in", ["get", "line"], ["literal", visible]];
+}
+
+function lineOpacity() {
+  const query = state.query.trim().toLowerCase();
+  if (!query) return 0.94;
+  const matched = catalog.filter(lineMatchesQuery).map((line) => line.code);
+  if (!matched.length) return 0.94;
+  return ["case", ["in", ["get", "line"], ["literal", matched]], 0.96, 0.14];
+}
+
+function labelFont() {
+  const layers = (map.getStyle() && map.getStyle().layers) || [];
+  for (const layer of layers) {
+    const font = layer.layout && layer.layout["text-font"];
+    if (Array.isArray(font) && typeof font[0] === "string") return font;
+  }
+  return ["Noto Sans Regular"];
+}
+
+function emptyCollection() {
+  return { type: "FeatureCollection", features: [] };
+}
+
+function trainCollection() {
+  return {
+    type: "FeatureCollection",
+    features: state.vehicles.filter(trainMatches).map((vehicle) => ({
+      type: "Feature",
+      properties: {
+        id: vehicle.id,
+        run: vehicle.run,
+        line: vehicle.line,
+        name: vehicle.name,
+        routeId: vehicle.routeId || "",
+        label: vehicle.label || "",
+        color: colourFor(vehicle.line, vehicle.color),
+        scheduled: vehicle.line ? 1 : 0,
+        fleet: fleetOf(vehicle),
+        bearing: vehicle.bearing == null ? -1 : vehicle.bearing,
+        timestamp: vehicle.timestamp || 0,
+        stale: isStale(vehicle) ? 1 : 0,
+      },
+      geometry: { type: "Point", coordinates: [vehicle.lon, vehicle.lat] },
+    })),
+  };
+}
+
+function onLightMap() {
+  return state.basemap !== "dark";
+}
+
+function clock(unix) {
+  if (!unix) return "—";
+  return new Date(unix * 1000).toLocaleTimeString("en-AU", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Australia/Sydney",
+  });
+}
+
+function seenAt(unix) {
+  if (!unix) return "—";
+  return new Date(unix * 1000).toLocaleString("en-AU", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour12: false,
+    timeZone: "Australia/Sydney",
+  });
+}
+
+function delayLabel(seconds) {
+  if (seconds == null || Math.abs(seconds) < 45) return "";
+  const minutes = Math.round(seconds / 60);
+  if (!minutes) return "";
+  return minutes > 0 ? `+${minutes} min` : `${minutes} min`;
+}
+
+function fillFacts(vehicle) {
+  const colour = colourFor(vehicle.line, vehicle.color);
+  $("fact-head").textContent = vehicle.headsign || vehicle.label || "Working";
+  $("fact-run").textContent = vehicle.run || "—";
+  $("fact-run").style.color = colour;
+  const consist = vehicle.consist || "";
+  $("fact-consist").textContent = consist.includes(".")
+    ? consist.split(".").join(" · ")
+    : (consist || "—");
+  $("fact-cars").textContent = vehicle.cars ? `${vehicle.cars} cars` : "—";
+  const route = [vehicle.line, vehicle.routeId].filter(Boolean).join(" · ");
+  $("fact-route").textContent = route || vehicle.name || "—";
+  $("fact-position").textContent = `${Number(vehicle.lat).toFixed(5)}, ${Number(vehicle.lon).toFixed(5)}`;
+  const bearing = vehicle.bearing == null ? "—" : `${Math.round(vehicle.bearing)}°`;
+  const speed = vehicle.speed == null ? "" : `${vehicle.speed} km/h`;
+  $("fact-move").textContent = speed ? `${bearing} / ${speed}` : bearing;
+  $("fact-seen").textContent = seenAt(vehicle.timestamp);
+}
+
+function sydneyMinutes() {
+  const parts = new Intl.DateTimeFormat("en-AU", {
+    timeZone: "Australia/Sydney",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const hour = Number(parts.find((part) => part.type === "hour").value) % 24;
+  const minute = Number(parts.find((part) => part.type === "minute").value);
+  return hour * 60 + minute;
+}
+
+function stopMinutes(stop) {
+  if (stop.time) {
+    const parts = new Intl.DateTimeFormat("en-AU", {
+      timeZone: "Australia/Sydney",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date(stop.time * 1000));
+    const hour = Number(parts.find((part) => part.type === "hour").value) % 24;
+    const minute = Number(parts.find((part) => part.type === "minute").value);
+    return hour * 60 + minute;
+  }
+  if (!stop.clock || !stop.clock.includes(":")) return null;
+  const [hour, minute] = stop.clock.split(":");
+  return (Number(hour) % 24) * 60 + Number(minute);
+}
+
+function renderTimetable(stops, indexing) {
+  const list = $("timetable");
+  if (!stops.length) {
+    list.innerHTML = `<li class="muted">${indexing ? "Timetable is still downloading." : "No timetable for this working."}</li>`;
+    return;
+  }
+  const now = sydneyMinutes();
+  let nextMarked = false;
+  list.innerHTML = stops.map((stop) => {
+    let minutes = stopMinutes(stop);
+    if (minutes != null && minutes < now - 180) minutes += 24 * 60;
+    const upcoming = !nextMarked && minutes != null && minutes >= now - 1;
+    if (upcoming) nextMarked = true;
+    const late = delayLabel(stop.delay);
+    const when = stop.clock || clock(stop.time);
+    return `<li class="${upcoming ? "next" : ""}">
+      <b>${esc(when)}</b>
+      <span>${esc(stop.name || "Stop")}</span>
+      <span class="delay">${esc(late)}</span>
+    </li>`;
+  }).join("");
+  const next = list.querySelector(".next");
+  if (next) next.scrollIntoView({ block: "nearest" });
+}
+
+async function loadTimetable(vehicle) {
+  const list = $("timetable");
+  if (!vehicle.tripId) {
+    $("fact-near").textContent = "—";
+    list.innerHTML = `<li class="muted">No timetable for this working.</li>`;
+    return;
+  }
+  list.innerHTML = `<li class="muted">Loading timetable…</li>`;
+  try {
+    const params = new URLSearchParams({
+      trip: vehicle.tripId,
+      lat: String(vehicle.lat),
+      lon: String(vehicle.lon),
+    });
+    const response = await fetch(`/api/trip?${params}`, { cache: "no-store" });
+    const payload = await response.json();
+    if (state.selectedId !== vehicle.id) return;
+    $("fact-near").textContent = payload.near || "—";
+    renderTimetable(payload.stops || [], payload.indexing);
+  } catch {
+    if (state.selectedId !== vehicle.id) return;
+    list.innerHTML = `<li class="muted">The timetable did not load.</li>`;
+  }
+}
+
+function showDetail(vehicle) {
+  $("detail").hidden = false;
+  $("fact-near").textContent = "—";
+  fillFacts(vehicle);
+  loadTimetable(vehicle);
+  if (mapReady) map.resize();
+}
+
+function closeDetail() {
+  state.selectedId = null;
+  $("detail").hidden = true;
+  if (popup) popup.remove();
+  renderTrains();
+  applyMap();
+  if (mapReady) map.resize();
+}
+
+function shownOpacity(sharp) {
+  if (!state.fleet) return sharp;
+  return ["case", ["==", ["get", "fleet"], state.fleet], sharp, 0.14];
+}
+
+function applyMap() {
+  if (!mapReady) return;
+  const filter = lineFilter();
+  const opacity = lineOpacity();
+  const offset = offsetExpr();
+  const solid = ["all", filter, ["!=", ["get", "dash"], 1]];
+  const dashed = ["all", filter, ["==", ["get", "dash"], 1]];
+  for (const id of ["lines-casing", "lines-color", "lines-dash"]) {
+    if (!map.getLayer(id)) return;
+    map.setFilter(id, id === "lines-dash" ? dashed : solid);
+    map.setPaintProperty(id, "line-opacity", id === "lines-casing" ? 0.8 : opacity);
+    map.setPaintProperty(id, "line-offset", offset);
+  }
+  const data = trainCollection();
+  if (map.getSource("trains")) map.getSource("trains").setData(data);
+  const light = onLightMap();
+  if (map.getLayer("trains-dot")) {
+    map.setPaintProperty("trains-dot", "circle-stroke-color", [
+      "case",
+      ["==", ["get", "scheduled"], 1], "#ffffff",
+      light ? "#ffffff" : "#d5dde4",
+    ]);
+    map.setPaintProperty("trains-dot", "circle-stroke-width", [
+      "case",
+      ["==", ["get", "id"], state.selectedId || ""],
+      3,
+      1.5,
+    ]);
+    map.setPaintProperty("trains-dot", "circle-opacity", shownOpacity(
+      ["case", ["==", ["get", "stale"], 1], 0.45, 1],
+    ));
+    map.setPaintProperty("trains-dot", "circle-stroke-opacity", shownOpacity(1));
+  }
+  for (const id of ["trains-code", "trains-run"]) {
+    if (!map.getLayer(id)) continue;
+    map.setPaintProperty(id, "text-opacity", shownOpacity(1));
+  }
+  if (map.getLayer("trains-label")) {
+    map.setPaintProperty("trains-label", "text-color", light ? "#1c2430" : "#f4f7fb");
+    map.setPaintProperty("trains-label", "text-halo-color", light ? "#ffffff" : "#10161c");
+    map.setPaintProperty("trains-label", "text-opacity", shownOpacity(1));
+  }
+}
+
+function firstLabelId() {
+  const layers = map.getStyle().layers || [];
+  const label = layers.find((layer) => layer.type === "symbol");
+  return label ? label.id : undefined;
+}
+
+function addLayers() {
+  if (map.getSource("lines")) return;
+  const before = firstLabelId();
+  map.addSource("lines", {
+    type: "geojson",
+    data: { type: "FeatureCollection", features: lineFeatures },
+  });
+  map.addSource("trains", { type: "geojson", data: emptyCollection() });
+
+  const layout = {
+    "line-cap": "round",
+    "line-join": "round",
+    "line-sort-key": [
+      "case",
+      ["==", ["get", "line"], "T1"], 3,
+      ["==", ["get", "group"], "Intercity"], 1,
+      2,
+    ],
+  };
+  map.addLayer({
+    id: "lines-casing",
+    type: "line",
+    source: "lines",
+    layout,
+    paint: {
+      "line-color": "#070b10",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 2.4, 10, 4.4, 13, 7.2, 16, 11],
+      "line-opacity": 0.8,
+      "line-offset": offsetExpr(),
+    },
+  }, before);
+  map.addLayer({
+    id: "lines-color",
+    type: "line",
+    source: "lines",
+    layout,
+    paint: {
+      "line-color": ["get", "color"],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.3, 10, 2.6, 13, 4.6, 16, 7.2],
+      "line-opacity": 0.94,
+      "line-offset": offsetExpr(),
+    },
+  }, before);
+  map.addLayer({
+    id: "lines-dash",
+    type: "line",
+    source: "lines",
+    filter: ["==", ["get", "dash"], 1],
+    layout,
+    paint: {
+      "line-color": ["get", "color"],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.3, 10, 2.6, 13, 4.6, 16, 7.2],
+      "line-opacity": 0.94,
+      "line-offset": offsetExpr(),
+      "line-dasharray": [2, 1.6],
+    },
+  }, before);
+
+  map.addLayer({
+    id: "trains-dot",
+    type: "circle",
+    source: "trains",
+    paint: {
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 8, 12, 11, 15, 13],
+      "circle-color": ["case", ["==", ["get", "scheduled"], 1], ["get", "color"], "#161616"],
+      "circle-stroke-color": "#ffffff",
+      "circle-stroke-width": 1.5,
+      "circle-opacity": ["case", ["==", ["get", "stale"], 1], 0.45, 1],
+    },
+  });
+  map.addLayer({
+    id: "trains-code",
+    type: "symbol",
+    source: "trains",
+    minzoom: 10,
+    layout: {
+      "text-field": ["case", ["==", ["get", "scheduled"], 1], ["get", "line"], ""],
+      "text-font": labelFont(),
+      "text-size": ["interpolate", ["linear"], ["zoom"], 10, 8, 13, 11],
+      "text-anchor": "center",
+      "text-allow-overlap": true,
+      "text-ignore-placement": true,
+    },
+    paint: {
+      "text-color": "#ffffff",
+    },
+  });
+  map.addLayer({
+    id: "trains-run",
+    type: "symbol",
+    source: "trains",
+    minzoom: 12,
+    filter: ["!=", ["get", "scheduled"], 1],
+    layout: {
+      "text-field": ["get", "run"],
+      "text-font": labelFont(),
+      "text-size": ["interpolate", ["linear"], ["zoom"], 12, 7, 15, 8.5],
+      "text-letter-spacing": -0.04,
+      "text-anchor": "center",
+      "text-max-width": 6,
+      "text-allow-overlap": true,
+      "text-ignore-placement": true,
+    },
+    paint: {
+      "text-color": "#ffffff",
+    },
+  });
+  map.addLayer({
+    id: "trains-label",
+    type: "symbol",
+    source: "trains",
+    minzoom: 13,
+    filter: ["==", ["get", "scheduled"], 1],
+    layout: {
+      "text-field": ["get", "run"],
+      "text-font": labelFont(),
+      "text-size": 11,
+      "text-offset": [0, 1.15],
+      "text-anchor": "top",
+      "text-allow-overlap": false,
+    },
+    paint: {
+      "text-color": "#f4f7fb",
+      "text-halo-color": "#10161c",
+      "text-halo-width": 1.2,
+    },
+  });
+  applyMap();
+  bindMapEvents();
+}
+
+function vehicleFromFeature(feature) {
+  return state.vehicles.find((item) => item.id === feature.properties.id);
+}
+
+function showTrainPopup(feature, lngLat) {
+  const vehicle = vehicleFromFeature(feature) || {
+    run: feature.properties.run,
+    line: feature.properties.line,
+    name: feature.properties.name,
+    routeId: feature.properties.routeId,
+    label: feature.properties.label,
+    timestamp: feature.properties.timestamp,
+    color: feature.properties.color,
+  };
+  const colour = colourFor(vehicle.line, vehicle.color);
+  const title = vehicle.line ? `${vehicle.line} ${vehicle.name}` : vehicle.name;
+  popup.setLngLat(lngLat).setHTML(
+    `<div class="pop">
+      <div class="pop-run" style="color:${esc(colour)}">${esc(vehicle.run)}</div>
+      <div>${esc(title)}</div>
+      <div class="muted">${esc(vehicle.routeId || "no route id")}${vehicle.label ? " · " + esc(vehicle.label) : ""}</div>
+      <div class="muted">${esc(ago(vehicle.timestamp))}</div>
+    </div>`
+  ).addTo(map);
+}
+
+function bindMapEvents() {
+  if (eventsBound) return;
+  eventsBound = true;
+  const trainLayers = ["trains-dot", "trains-code", "trains-run", "trains-label"];
+  map.on("click", (event) => {
+    const present = trainLayers.filter((id) => map.getLayer(id));
+    const hits = present.length
+      ? map.queryRenderedFeatures(event.point, { layers: present })
+      : [];
+    if (hits.length) {
+      const vehicle = vehicleFromFeature(hits[0]);
+      if (vehicle) {
+        state.selectedId = vehicle.id;
+        renderTrains();
+        showDetail(vehicle);
+        applyMap();
+      }
+      return;
+    }
+    if (state.selectedId) closeDetail();
+    const lineLayers = ["lines-dash", "lines-color"].filter((id) => map.getLayer(id));
+    if (!lineLayers.length) return;
+    const lines = map.queryRenderedFeatures(event.point, { layers: lineLayers });
+    if (!lines.length) return;
+    const props = lines[0].properties;
+    popup.setLngLat(event.lngLat).setHTML(
+      `<div class="pop">
+        <div class="pop-run" style="color:${esc(props.color)}">${esc(props.line)}</div>
+        <div>${esc(props.name)}</div>
+        <div class="muted">${esc(props.variant || "")}</div>
+      </div>`
+    ).addTo(map);
+  });
+  map.on("mousemove", (event) => {
+    const present = ["lines-dash", "lines-color", "trains-dot", "trains-code", "trains-run", "trains-label"].filter((id) => map.getLayer(id));
+    const hits = present.length ? map.queryRenderedFeatures(event.point, { layers: present }) : [];
+    map.getCanvas().style.cursor = hits.length ? "pointer" : "";
+  });
+}
+
+function fit(bounds, maxZoom) {
+  if (!bounds || !mapReady) return;
+  const size = Math.min(map.getCanvas().clientWidth, map.getCanvas().clientHeight);
+  const padding = Math.max(12, Math.min(48, Math.round(size * 0.08)));
+  map.fitBounds(bounds, { padding, maxZoom, duration: 700 });
+}
+
+function initMap() {
+  map = new maplibregl.Map({
+    container: "map",
+    style: STYLES[state.basemap],
+    center: [151.05, -33.87],
+    zoom: 10,
+    hash: true,
+    attributionControl: true,
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+  popup = new maplibregl.Popup({ closeButton: true, maxWidth: "260px" });
+  map.on("load", () => {
+    mapReady = true;
+    addLayers();
+    const sydney = boundsFor((feature) => feature.properties.group === "Sydney Trains" || feature.properties.group === "Metro");
+    if (!location.hash) fit(sydney, 11);
+  });
+  map.on("error", (event) => {
+    const message = event && event.error ? event.error.message : "";
+    if (message) console.warn(message);
+  });
+}
+
+function setBasemap(name) {
+  state.basemap = name;
+  savePrefs();
+  if (!mapReady) return;
+  map.setStyle(STYLES[name]);
+  map.once("style.load", () => {
+    addLayers();
+  });
+}
+
+function focusTrain(vehicle) {
+  state.selectedId = vehicle.id;
+  renderTrains();
+  showDetail(vehicle);
+  applyMap();
+  if (!mapReady) return;
+  map.flyTo({ center: [vehicle.lon, vehicle.lat], zoom: Math.max(map.getZoom(), 13), duration: 700 });
+}
+
+async function poll() {
+  try {
+    const response = await fetch("/api/vehicles", { cache: "no-store" });
+    const payload = await response.json();
+    state.hasKey = !!payload.hasKey;
+    state.vehicles = payload.vehicles || [];
+    state.message = payload.message || "";
+    state.feedErrors = payload.feedErrors || [];
+    state.fetchedAt = payload.fetchedAt;
+  } catch {
+    state.message = "The map server did not respond.";
+    state.feedErrors = [];
+  }
+  setStatus();
+  setBanner();
+  updateCounts();
+  renderTrains();
+  const selected = state.vehicles.find((item) => item.id === state.selectedId);
+  if (selected && !$("detail").hidden) fillFacts(selected);
+  applyMap();
+}
+
+function setColour(code, colour) {
+  if (!validColour(colour)) return;
+  for (const feature of lineFeatures) {
+    if (feature.properties.line === code) feature.properties.color = colour;
+  }
+  const line = catalog.find((item) => item.code === code);
+  if (line) line.color = colour;
+  const overrides = colourOverrides();
+  overrides[code] = colour;
+  localStorage.setItem(COLOUR_KEY, JSON.stringify(overrides));
+  if (mapReady && map.getSource("lines")) {
+    map.getSource("lines").setData({ type: "FeatureCollection", features: lineFeatures });
+  }
+  applyMap();
+  renderTrains();
+}
+
+function resetColours() {
+  localStorage.removeItem(COLOUR_KEY);
+  for (const feature of lineFeatures) feature.properties.color = feature.properties.official;
+  for (const line of catalog) line.color = line.official;
+  if (mapReady && map.getSource("lines")) {
+    map.getSource("lines").setData({ type: "FeatureCollection", features: lineFeatures });
+  }
+  renderLines();
+  applyMap();
+  renderTrains();
+}
+
+function wire() {
+  $("spread").setAttribute("aria-pressed", state.spread ? "true" : "false");
+  $("show-other").checked = state.other;
+  $("hide-stale").checked = state.hideStale;
+  $("basemap").value = state.basemap;
+  for (const button of document.querySelectorAll("#fleets button")) {
+    button.setAttribute("aria-pressed", button.dataset.fleet === state.fleet ? "true" : "false");
+  }
+
+  $("search").addEventListener("input", (event) => {
+    state.query = event.target.value;
+    renderLines();
+    renderTrains();
+    applyMap();
+  });
+  $("view-sydney").addEventListener("click", () => {
+    fit(boundsFor((feature) => feature.properties.group === "Sydney Trains" || feature.properties.group === "Metro"), 11);
+  });
+  $("view-network").addEventListener("click", () => {
+    fit(boundsFor(() => true), 8);
+  });
+  $("spread").addEventListener("click", () => {
+    state.spread = !state.spread;
+    $("spread").setAttribute("aria-pressed", state.spread ? "true" : "false");
+    savePrefs();
+    applyMap();
+  });
+  $("basemap").addEventListener("change", (event) => setBasemap(event.target.value));
+  $("fleets").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || !button.dataset.fleet) return;
+    state.fleet = state.fleet === button.dataset.fleet ? "" : button.dataset.fleet;
+    savePrefs();
+    for (const item of document.querySelectorAll("#fleets button")) {
+      item.setAttribute("aria-pressed", item.dataset.fleet === state.fleet ? "true" : "false");
+    }
+    renderTrains();
+    applyMap();
+  });
+  $("detail-close").addEventListener("click", closeDetail);
+  $("show-other").addEventListener("change", (event) => {
+    state.other = event.target.checked;
+    savePrefs();
+    renderTrains();
+    applyMap();
+  });
+  $("hide-stale").addEventListener("change", (event) => {
+    state.hideStale = event.target.checked;
+    savePrefs();
+    renderLines();
+    renderTrains();
+    applyMap();
+  });
+  $("lines").addEventListener("change", (event) => {
+    const box = event.target;
+    if (box.dataset.line && box.type === "checkbox") {
+      if (box.checked) state.lines.add(box.dataset.line);
+      else state.lines.delete(box.dataset.line);
+      saveVisible();
+      renderTrains();
+      applyMap();
+    }
+  });
+  $("lines").addEventListener("input", (event) => {
+    const input = event.target;
+    if (input.dataset.colour) setColour(input.dataset.colour, input.value);
+  });
+  $("lines").addEventListener("click", (event) => {
+    const fitButton = event.target.closest("[data-fit]");
+    if (fitButton) {
+      const code = fitButton.dataset.fit;
+      fit(boundsFor((feature) => feature.properties.line === code), 13);
+      return;
+    }
+    const group = event.target.closest(".group-btn");
+    if (!group) return;
+    const codes = catalog.filter((line) => line.group === group.dataset.group).map((line) => line.code);
+    const allOn = codes.every((code) => state.lines.has(code));
+    for (const code of codes) {
+      if (allOn) state.lines.delete(code);
+      else state.lines.add(code);
+    }
+    saveVisible();
+    renderLines();
+    renderTrains();
+    applyMap();
+  });
+  $("trains").addEventListener("click", (event) => {
+    const button = event.target.closest(".train");
+    if (!button) return;
+    const vehicle = state.vehicles.find((item) => item.id === button.dataset.id);
+    if (vehicle) focusTrain(vehicle);
+  });
+  $("status").addEventListener("click", () => $("key-dialog").showModal());
+  $("key-open").addEventListener("click", () => $("key-dialog").showModal());
+  $("key-cancel").addEventListener("click", () => $("key-dialog").close());
+  $("colours-reset").addEventListener("click", resetColours);
+  $("key-clear").addEventListener("click", async () => {
+    $("key-input").value = "";
+    await saveKey("");
+    $("key-dialog").close();
+  });
+  $("key-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await saveKey($("key-input").value.trim());
+    $("key-dialog").close();
+  });
+}
+
+async function saveKey(key) {
+  const response = await fetch("/api/key", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key }),
+  });
+  if (!response.ok) {
+    state.message = "The key could not be saved.";
+    setBanner();
+    return;
+  }
+  await poll();
+}
+
+async function main() {
+  loadPrefs();
+  wire();
+  const response = await fetch("/lines.geojson");
+  if (!response.ok) {
+    $("lines").innerHTML = `<p class="empty">Line geometry is missing. Run build_lines.py.</p>`;
+    return;
+  }
+  const collection = await response.json();
+  lineFeatures = displayLines(collection.features || []);
+  catalog = buildCatalog(lineFeatures);
+  restoreVisible();
+  renderLines();
+  initMap();
+  await poll();
+  setInterval(poll, 20000);
+}
+
+main();

@@ -1,0 +1,6 @@
+config.json
+config/
+.env
+data/gtfs/
+__pycache__/
+data/_sydneytrains.geojson

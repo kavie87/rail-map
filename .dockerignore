@@ -1,0 +1,9 @@
+config.json
+config/
+data/gtfs/
+__pycache__/
+**/__pycache__/
+_probe.py
+_probe2.py
+_stops.py
+.git
