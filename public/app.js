@@ -640,10 +640,9 @@ function delayLabel(seconds) {
 }
 
 function fillFacts(vehicle) {
-  const colour = colourFor(vehicle.line, vehicle.color);
   $("fact-head").textContent = vehicle.headsign || vehicle.label || "Working";
   $("fact-run").textContent = vehicle.run || "—";
-  $("fact-run").style.color = colour;
+  $("fact-run").style.color = "";
   const consist = vehicle.consist || "";
   $("fact-consist").textContent = consist.includes(".")
     ? consist.split(".").join(" · ")
