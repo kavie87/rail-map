@@ -110,6 +110,10 @@ button, input, select { font: inherit; color: inherit; }
   border-top: 1px solid #24303a;
   font-size: 13px;
 }
+#timetable li.muted {
+  display: block;
+  white-space: nowrap;
+}
 #timetable li.next { color: var(--gold); }
 #timetable .delay { color: #f0d48a; font-size: 12px; }
 
