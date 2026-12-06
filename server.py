@@ -237,6 +237,109 @@ def load_stops():
     _place["stations"] = data.get("stations") or []
 
 
+def station_points():
+    points = {}
+    for station in _place["stations"]:
+        points[station["name"]] = (float(station["lon"]), float(station["lat"]))
+    return points
+
+
+def stop_point(stop_id, names, points):
+    name = names.get(stop_id) or ""
+    station = name.split(" Platform ")[0].strip()
+    return points.get(station)
+
+
+def leg_distance(lon, lat, start, end):
+    """Meters from a point to a segment, and how far along it (0 at the start)."""
+    ax = (start[0] - lon) * 93000
+    ay = (start[1] - lat) * 111000
+    bx = (end[0] - lon) * 93000
+    by = (end[1] - lat) * 111000
+    dx = bx - ax
+    dy = by - ay
+    length2 = dx * dx + dy * dy
+    if length2 <= 1:
+        return (ax * ax + ay * ay) ** 0.5, 0
+    along = max(0, min(1, -(ax * dx + ay * dy) / length2))
+    px = ax + dx * along
+    py = ay + dy * along
+    return (px * px + py * py) ** 0.5, along
+
+
+def aim_for_path(lon, lat, path):
+    """The next station ahead of a train on its stop-to-stop path."""
+    if len(path) < 2:
+        return None
+    best_i = 0
+    best_d = None
+    best_t = 0
+    for index in range(len(path) - 1):
+        distance, along = leg_distance(lon, lat, path[index], path[index + 1])
+        if best_d is None or distance < best_d:
+            best_i, best_d, best_t = index, distance, along
+    if best_d is None or best_d > 6000:
+        return None
+    # At a station the closest leg is the one just finished. Aim at the one ahead.
+    ahead = best_i + 2 if best_t > 0.8 and best_i + 2 < len(path) else best_i + 1
+    return [round(path[ahead][0], 5), round(path[ahead][1], 5)]
+
+
+def paths_for_trips(trip_ids):
+    if not trip_ids or not TIMETABLE_DB.exists() or not _place["names"]:
+        return {}
+    names = _place["names"]
+    points = station_points()
+    conn = None
+    try:
+        uri = "file:///" + TIMETABLE_DB.resolve().as_posix() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        marks = ",".join("?" for _ in trip_ids)
+        rows = conn.execute(
+            f"SELECT trip, stop FROM stop_time WHERE trip IN ({marks}) ORDER BY trip, seq",
+            tuple(trip_ids),
+        )
+        paths = {}
+        current = None
+        path = []
+
+        def finish():
+            if current and len(path) >= 2:
+                paths[current] = path
+
+        for trip, stop in rows:
+            if trip != current:
+                finish()
+                current = trip
+                path = []
+            point = stop_point(stop, names, points)
+            if point and (not path or path[-1] != point):
+                path.append(point)
+        finish()
+        return paths
+    except sqlite3.Error:
+        return {}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def fill_aims(vehicles):
+    """Sydney Trains omits the compass bearing. Aim each of those at its next station."""
+    needing = [
+        vehicle for vehicle in vehicles
+        if vehicle.get("bearing") is None and vehicle.get("tripId")
+    ]
+    paths = paths_for_trips(list({vehicle["tripId"] for vehicle in needing}))
+    for vehicle in needing:
+        path = paths.get(vehicle["tripId"])
+        if not path:
+            continue
+        aim = aim_for_path(vehicle["lon"], vehicle["lat"], path)
+        if aim:
+            vehicle["aim"] = aim
+
+
 def nearest_station(lat, lon):
     best = None
     best_d = None
@@ -724,6 +827,7 @@ def fetch_vehicles(key):
             if previous is None or prefer_vehicle(vehicle, previous):
                 merged[dedup] = vehicle
     vehicles = sorted(merged.values(), key=lambda item: (item["line"] or "zzz", item["run"]))
+    fill_aims(vehicles)
     return {
         "ok": bool(vehicles) or not errors,
         "hasKey": True,

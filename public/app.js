@@ -704,6 +704,105 @@ function emptyCollection() {
   return { type: "FeatureCollection", features: [] };
 }
 
+const lastPlace = new Map();
+
+function bearingBetween(lon1, lat1, lon2, lat2) {
+  const start = lat1 * Math.PI / 180;
+  const end = lat2 * Math.PI / 180;
+  const turn = (lon2 - lon1) * Math.PI / 180;
+  const y = Math.sin(turn) * Math.cos(end);
+  const x = Math.cos(start) * Math.sin(end) - Math.sin(start) * Math.cos(end) * Math.cos(turn);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
+function metersBetween(lon1, lat1, lon2, lat2) {
+  const dx = (lon2 - lon1) * 93000;
+  const dy = (lat2 - lat1) * 111000;
+  return Math.hypot(dx, dy);
+}
+
+function segmentDistance2(lon, lat, start, end) {
+  const ax = (start[0] - lon) * 93000;
+  const ay = (start[1] - lat) * 111000;
+  const bx = (end[0] - lon) * 93000;
+  const by = (end[1] - lat) * 111000;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const length2 = dx * dx + dy * dy;
+  if (length2 <= 1) return ax * ax + ay * ay;
+  let along = -(ax * dx + ay * dy) / length2;
+  if (along < 0) along = 0;
+  else if (along > 1) along = 1;
+  const px = ax + dx * along;
+  const py = ay + dy * along;
+  return px * px + py * py;
+}
+
+function lineRings(feature) {
+  const geometry = feature.geometry;
+  if (!geometry) return [];
+  if (geometry.type === "LineString") return [geometry.coordinates];
+  if (geometry.type === "MultiLineString") return geometry.coordinates;
+  return [];
+}
+
+function bearingAlongLine(line, lon, lat, aimLon, aimLat) {
+  if (!line) return null;
+  let best = null;
+  let bestDistance = 250 * 250;
+  for (const feature of lineFeatures) {
+    if (feature.properties.line !== line) continue;
+    for (const ring of lineRings(feature)) {
+      for (let index = 1; index < ring.length; index++) {
+        const distance = segmentDistance2(lon, lat, ring[index - 1], ring[index]);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = [ring[index - 1], ring[index]];
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  const forward = bearingBetween(best[0][0], best[0][1], best[1][0], best[1][1]);
+  const target = bearingBetween(lon, lat, aimLon, aimLat);
+  const gap = Math.abs(((forward - target + 540) % 360) - 180);
+  return gap > 90 ? (forward + 180) % 360 : forward;
+}
+
+function directionFromAim(vehicle) {
+  const aim = vehicle.aim;
+  if (!aim || aim.length < 2) return null;
+  const along = bearingAlongLine(vehicle.line, vehicle.lon, vehicle.lat, aim[0], aim[1]);
+  const bearing = along == null
+    ? bearingBetween(vehicle.lon, vehicle.lat, aim[0], aim[1])
+    : along;
+  return Math.round(bearing);
+}
+
+function applyDirection(vehicles) {
+  for (const vehicle of vehicles) {
+    let bearing = vehicle.bearing;
+    if (bearing == null) bearing = directionFromAim(vehicle);
+    if (bearing == null) {
+      const prior = lastPlace.get(vehicle.id);
+      if (prior) {
+        const moved = metersBetween(prior.lon, prior.lat, vehicle.lon, vehicle.lat);
+        if (moved > 80 && moved < 5000) {
+          bearing = Math.round(bearingBetween(prior.lon, prior.lat, vehicle.lon, vehicle.lat));
+        } else if (moved <= 80 && prior.bearing != null) {
+          bearing = prior.bearing;
+        }
+      }
+    }
+    vehicle.bearing = bearing;
+    lastPlace.set(vehicle.id, {
+      lon: vehicle.lon,
+      lat: vehicle.lat,
+      bearing: bearing == null ? null : bearing,
+    });
+  }
+}
+
 function trainCollection() {
   return {
     type: "FeatureCollection",
@@ -1223,6 +1322,7 @@ async function poll() {
     const payload = await response.json();
     state.hasKey = !!payload.hasKey;
     state.vehicles = (payload.vehicles || []).filter((vehicle) => !isCoach(vehicle));
+    applyDirection(state.vehicles);
     state.message = payload.message || "";
     state.feedErrors = payload.feedErrors || [];
     state.fetchedAt = payload.fetchedAt;
