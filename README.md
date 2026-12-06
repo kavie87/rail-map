@@ -1,6 +1,6 @@
 # Sydney Rail Map
 
-A self-hosted map of the Sydney rail network. Suburban, intercity, metro, and light rail lines are drawn in the Transport for NSW colours. Live trains appear when you add your own API key.
+A self-hosted map of the Sydney rail network, plus the NSW TrainLink country lines beyond the intercity terminals. Suburban, intercity, metro, and light rail lines use the Transport for NSW colours. The country lines are one indigo. Live trains appear when you add your own API key.
 
 The coloured lines work with no key. The key is only used by your copy of this server to ask Transport for NSW for positions. It is not stored in this repository.
 

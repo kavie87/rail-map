@@ -34,6 +34,7 @@ CATALOG = {
     "SCO": ("South Coast", "Intercity", -6),
     "SHL": ("Southern Highlands", "Intercity", 7),
     "HUN": ("Hunter", "Intercity", 0),
+    "REG": ("Regional", "Regional", 0),
     "M": ("Metro North West & Bankstown", "Metro", 0),
     "L1": ("Dulwich Hill", "Light rail", 0),
     "L2": ("Randwick", "Light rail", -1),
@@ -51,6 +52,7 @@ OFFICIAL_COLOUR = {
     "SCO": "#0083BF",
     "SHL": "#4F9F45",
     "HUN": "#833135",
+    "REG": "#312E81",
     "M": "#00959B",
     "L1": "#BE1622",
     "L2": "#DD1E25",
@@ -308,6 +310,217 @@ def polish(features):
     return out
 
 
+# Country trains beyond the intercity terminals. One indigo for every corridor.
+# Each entry is the TfNSW route number, the label, and where the intercity colour ends.
+# lat/lon clips keep the shared Sydney and intercity tracks in their own colours.
+REGIONAL_ROUTES = (
+    ("31", "Newcastle to Brisbane", ("lat", -32.46, True)),
+    ("223", "Scone to Armidale", ("lat", -32.15, True)),
+    ("243", "Werris Creek to Moree", None),
+    ("427", "Bathurst to Dubbo", ("lon", 149.62, True)),
+    ("445", "Bathurst to Broken Hill", ("lon", 149.62, True)),
+    # Drop only the Sydney side of Goulburn. The line to Melbourne runs
+    # north of that latitude again at Cootamundra, so a flat latitude cut gaps it.
+    ("621", "Goulburn to Melbourne", ("ne", 149.73, -34.77)),
+    ("631", "Goulburn to Canberra", ("ne", 149.73, -34.77)),
+    ("641", "Goulburn to Griffith", None),
+)
+
+
+def _cross_lat(a, b, lat):
+    if a[1] == b[1]:
+        return [round(a[0], 5), round(lat, 5)]
+    t = (lat - a[1]) / (b[1] - a[1])
+    return [round(a[0] + t * (b[0] - a[0]), 5), round(lat, 5)]
+
+
+def _clip_lat_run(coords, boundary, keep_north):
+    """Keep one side of a latitude, splitting the line where it crosses."""
+    runs = []
+    current = []
+    previous = None
+
+    def inside(lat):
+        return lat >= boundary if keep_north else lat <= boundary
+
+    for point in coords:
+        lon, lat = point[0], point[1]
+        on_side = inside(lat)
+        if previous is not None and on_side != inside(previous[1]):
+            hit = _cross_lat(previous, point, boundary)
+            if on_side:
+                current = [hit]
+            else:
+                current.append(hit)
+                if len(current) >= 2:
+                    runs.append(current)
+                current = []
+        if on_side:
+            current.append([round(lon, 5), round(lat, 5)])
+        previous = point
+    if len(current) >= 2:
+        runs.append(current)
+    return runs
+
+
+def clip_latitude(geom, boundary, keep_north):
+    parts = [geom["coordinates"]] if geom["type"] == "LineString" else geom["coordinates"]
+    kept = []
+    for part in parts:
+        kept.extend(_clip_lat_run(part, boundary, keep_north))
+    if not kept:
+        return None
+    if len(kept) == 1:
+        return {"type": "LineString", "coordinates": kept[0]}
+    return {"type": "MultiLineString", "coordinates": kept}
+
+
+def _box_hit(a, b, lon_edge, lat_edge):
+    """Where a segment crosses into the northeast corner past both edges."""
+    hits = []
+    if (a[0] - lon_edge) * (b[0] - lon_edge) < 0:
+        t = (lon_edge - a[0]) / (b[0] - a[0])
+        lat = a[1] + t * (b[1] - a[1])
+        if lat > lat_edge:
+            hits.append((t, [round(lon_edge, 5), round(lat, 5)]))
+    if (a[1] - lat_edge) * (b[1] - lat_edge) < 0:
+        t = (lat_edge - a[1]) / (b[1] - a[1])
+        lon = a[0] + t * (b[0] - a[0])
+        if lon > lon_edge:
+            hits.append((t, [round(lon, 5), round(lat_edge, 5)]))
+    if not hits:
+        return None
+    hits.sort()
+    return hits[0][1]
+
+
+def _clip_northeast_run(coords, lon_edge, lat_edge):
+    """Drop the corner northeast of a station. The country line continues past it."""
+    runs = []
+    current = []
+    previous = None
+
+    def outside(point):
+        return point[0] > lon_edge and point[1] > lat_edge
+
+    for point in coords:
+        dropped = outside(point)
+        if previous is not None and dropped != outside(previous):
+            hit = _box_hit(previous, point, lon_edge, lat_edge)
+            if hit is None:
+                hit = [round(point[0], 5), round(point[1], 5)]
+            if dropped:
+                current.append(hit)
+                if len(current) >= 2:
+                    runs.append(current)
+                current = []
+            else:
+                current = [hit]
+        if not dropped:
+            current.append([round(point[0], 5), round(point[1], 5)])
+        previous = point
+    if len(current) >= 2:
+        runs.append(current)
+    return runs
+
+
+def clip_northeast(geom, lon_edge, lat_edge):
+    parts = [geom["coordinates"]] if geom["type"] == "LineString" else geom["coordinates"]
+    kept = []
+    for part in parts:
+        kept.extend(_clip_northeast_run(part, lon_edge, lat_edge))
+    if not kept:
+        return None
+    if len(kept) == 1:
+        return {"type": "LineString", "coordinates": kept[0]}
+    return {"type": "MultiLineString", "coordinates": kept}
+
+
+def _thin(coords, step=0.0008):
+    """Drop points that sit on top of the previous one. Country lines are long."""
+    if len(coords) < 3:
+        return coords
+    kept = [coords[0]]
+    for point in coords[1:-1]:
+        previous = kept[-1]
+        if abs(point[0] - previous[0]) + abs(point[1] - previous[1]) >= step:
+            kept.append(point)
+    kept.append(coords[-1])
+    return kept
+
+
+def _thin_geom(geom):
+    parts = [geom["coordinates"]] if geom["type"] == "LineString" else geom["coordinates"]
+    kept = [_thin(part) for part in parts if len(part) >= 2]
+    kept = [part for part in kept if len(part) >= 2]
+    if not kept:
+        return None
+    if len(kept) == 1:
+        return {"type": "LineString", "coordinates": kept[0]}
+    return {"type": "MultiLineString", "coordinates": kept}
+
+
+def from_regional():
+    """NSW TrainLink country shapes, clipped so they start where intercity colour ends."""
+    wanted = {code: (label, clip) for code, label, clip in REGIONAL_ROUTES}
+    quoted = ",".join(f"'{code}'" for code in wanted)
+    params = {
+        "where": (
+            "agency_id = '711' AND route_desc = 'Regional Trains and Coaches Network' "
+            f"AND route_short_name IN ({quoted})"
+        ),
+        "outFields": "route_id,route_short_name,route_long_name,route_desc",
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "f": "geojson",
+    }
+    url = ARCGIS + "?" + urllib.parse.urlencode(params)
+    with urllib.request.urlopen(url, timeout=180) as response:
+        data = json.load(response)
+    best = {}
+    for item in data.get("features", []):
+        props = item.get("properties") or {}
+        code = str(props.get("route_short_name") or "")
+        if code not in wanted:
+            continue
+        geom = item.get("geometry")
+        if not geom or geom.get("type") not in ("LineString", "MultiLineString"):
+            continue
+        size = len(json.dumps(geom["coordinates"]))
+        current = best.get(code)
+        if current is None or size > current[0]:
+            best[code] = (size, props, geom)
+    out = []
+    for code, label, clip in REGIONAL_ROUTES:
+        found = best.get(code)
+        if not found:
+            print("missing regional route", code)
+            continue
+        _, props, geom = found
+        if clip:
+            kind, boundary, keep = clip
+            if kind == "lat":
+                geom = clip_latitude(geom, boundary, keep)
+            elif kind == "ne":
+                geom = clip_northeast(geom, boundary, keep)
+            else:
+                geom = clip_geometry(geom, boundary, keep)
+        else:
+            geom = {
+                "type": geom["type"],
+                "coordinates": round_coords(geom["coordinates"]),
+            }
+        geom = _thin_geom(geom) if geom else None
+        if geom is None:
+            print("regional route clipped away", code)
+            continue
+        made = feature(geom, "REG", props.get("route_id") or f"76-{code}", label, OFFICIAL_COLOUR["REG"])
+        made["properties"]["ref"] = code
+        out.append(made)
+        print("regional", code, label, geom["type"])
+    return out
+
+
 def sydney_file():
     if SOURCE.exists():
         return SOURCE
@@ -332,6 +545,10 @@ def main():
     if missing:
         print("filling from TfNSW feature service:", ", ".join(missing))
         features.extend(from_arcgis(missing))
+    try:
+        features.extend(from_regional())
+    except Exception as exc:  # noqa: BLE001 - keep the suburban map if the regional shapes fail
+        print(f"Regional routes unavailable ({exc}).")
     features = polish(features)
     # Stable draw order: smaller slots underneath, then line code.
     features.sort(key=lambda f: (f["properties"]["slot"], f["properties"]["line"], f["properties"]["route_id"]))

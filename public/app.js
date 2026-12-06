@@ -13,8 +13,8 @@ const FLEET_NAMES = [
   ["unknown", "Unknown"],
 ];
 const FLEET_IDS = new Set(FLEET_NAMES.map(([id]) => id));
-const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "M", "L1", "L2", "L3", "L4", "LX", "NLR"];
-const GROUP_ORDER = ["Sydney Trains", "Intercity", "Metro", "Light rail"];
+const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "REG", "M", "L1", "L2", "L3", "L4", "LX", "NLR"];
+const GROUP_ORDER = ["Sydney Trains", "Intercity", "Regional", "Metro", "Light rail"];
 const COLOUR_KEY = "sydney-rail-colours";
 const VISIBLE_KEY = "sydney-rail-visible";
 const PREFS_KEY = "sydney-rail-prefs";
@@ -112,7 +112,7 @@ const SAME_SLOT = { SCO: "T4", CCN: "T9", SHL: "T8" };
 // other on the map railway instead of leaving the tracks visible between them.
 const PACKED_SLOT = {
   T1: -0.5, BMT: -0.5, T6: -0.5, L2: -0.5,
-  T2: 0, T4: 0, T7: 0, T8: 0, SCO: 0, SHL: 0, HUN: 0, M: 0, L1: 0, L4: 0, NLR: 0,
+  T2: 0, T4: 0, T7: 0, T8: 0, SCO: 0, SHL: 0, HUN: 0, REG: 0, M: 0, L1: 0, L4: 0, NLR: 0,
   T5: 0.5, T9: 0.5, CCN: 0.5, T3: 0.5, L3: 0.5,
 };
 
@@ -346,6 +346,7 @@ function fleetOf(vehicle) {
   if (vehicle.group === "Intercity") return "intercity";
   if (vehicle.group === "Metro") return "metro";
   if (vehicle.group === "Light rail") return "lightrail";
+  if (vehicle.group === "Regional" || vehicle.line === "REG") return "regional";
   const route = (vehicle.routeId || "").toUpperCase();
   if (route.startsWith("CTY") || route.startsWith("4T")) return "regional";
   if (isHeritage(vehicle)) return "heritage";
@@ -481,8 +482,13 @@ function restoreVisible() {
       state.lines.add("L4");
       saveVisible();
     }
+    if (!localStorage.getItem("sydney-rail-reg") && catalog.some((line) => line.code === "REG")) {
+      state.lines.add("REG");
+      saveVisible();
+    }
   }
   if (catalog.some((line) => line.code === "L4")) localStorage.setItem("sydney-rail-l4", "1");
+  if (catalog.some((line) => line.code === "REG")) localStorage.setItem("sydney-rail-reg", "1");
 }
 
 function saveVisible() {

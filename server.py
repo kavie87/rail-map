@@ -102,6 +102,33 @@ ALIASES = {
     "SMNW": "M",
     "METRO": "M",
     "IWLR": "L1",
+    # NSW TrainLink country trains. Both directions share the one regional line.
+    "31": "REG",
+    "32": "REG",
+    "33": "REG",
+    "34": "REG",
+    "35": "REG",
+    "36": "REG",
+    "223": "REG",
+    "224": "REG",
+    "243": "REG",
+    "244": "REG",
+    "427": "REG",
+    "428": "REG",
+    "445": "REG",
+    "446": "REG",
+    "621": "REG",
+    "622": "REG",
+    "623": "REG",
+    "624": "REG",
+    "631": "REG",
+    "632": "REG",
+    "633": "REG",
+    "634": "REG",
+    "635": "REG",
+    "636": "REG",
+    "641": "REG",
+    "642": "REG",
 }
 
 MIME = {
@@ -145,16 +172,33 @@ def load_lines():
     _lines["by_line"] = by_line
 
 
-def match_line(route_id):
-    if not route_id:
-        return None
-    known = _lines["by_route"].get(route_id)
-    if known:
-        return known
-    parts = re.split(r"[-_.]", route_id.upper())
-    for part in parts:
-        code = ALIASES.get(part, part)
-        info = _lines["by_line"].get(code)
+# Country XPT and Xplorer runs, such as NT33 and ST23. Not the intercity 4T.T.BMT coaches.
+REGIONAL_SERVICE = re.compile(r"^(?:NP|NT|ST|WT|SP)\d+$")
+
+
+def match_line(route_id, label=""):
+    if route_id:
+        known = _lines["by_route"].get(route_id)
+        if known:
+            return known
+        parts = re.split(r"[-_.]", route_id.upper())
+        for part in parts:
+            code = ALIASES.get(part, part)
+            info = _lines["by_line"].get(code)
+            if info:
+                return info
+            if REGIONAL_SERVICE.match(part):
+                info = _lines["by_line"].get("REG")
+                if info:
+                    return info
+        if route_id.upper().startswith("CTY"):
+            info = _lines["by_line"].get("REG")
+            if info:
+                return info
+    found = re.search(r"\((\d+)\)", label or "")
+    if found:
+        number = str(int(found.group(1)))
+        info = _lines["by_line"].get(ALIASES.get(number, number))
         if info:
             return info
     return None
@@ -247,7 +291,7 @@ def decode_feed(raw):
         bearing = float(position.bearing) if position.HasField("bearing") else None
         speed = round(float(position.speed) * 3.6, 1) if position.HasField("speed") else None
         timestamp = int(vehicle.timestamp) if vehicle.HasField("timestamp") and vehicle.timestamp else None
-        info = match_line(route_id)
+        info = match_line(route_id, label)
         consist, cars = consist_fields(descriptor.id)
         found.append({
             "id": vid or f"{trip_id}:{lat:.4f}:{lon:.4f}",
