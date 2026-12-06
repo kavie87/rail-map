@@ -170,10 +170,13 @@ def read_config():
 
 
 def effective_key():
+    env_key = os.environ.get("TFNSW_API_KEY", "").strip()
+    if key_locked():
+        return env_key
     file_key = str(read_config().get("tfnswApiKey") or "").strip()
     if file_key:
         return file_key
-    return os.environ.get("TFNSW_API_KEY", "").strip()
+    return env_key
 
 
 def key_locked():
