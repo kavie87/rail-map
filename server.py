@@ -284,6 +284,9 @@ def decode_feed(raw):
             continue
         trip = vehicle.trip
         route_id = trip.route_id or ""
+        # 4T.C is a NSW TrainLink coach on the road. Keep the trains (4T.T and CTY).
+        if route_id.upper().startswith("4T.C"):
+            continue
         trip_id = trip.trip_id or ""
         descriptor = vehicle.vehicle
         label = descriptor.label or descriptor.id or entity.id or ""

@@ -433,7 +433,12 @@ function lineMatchesQuery(line) {
   return line.code.toLowerCase().includes(query) || line.name.toLowerCase().includes(query) || line.group.toLowerCase().includes(query);
 }
 
+function isCoach(vehicle) {
+  return (vehicle.routeId || "").toUpperCase().startsWith("4T.C");
+}
+
 function trainMatches(vehicle) {
+  if (isCoach(vehicle)) return false;
   if (state.hideStale && isStale(vehicle)) return false;
   const onLine = vehicle.line ? state.lines.has(vehicle.line) : state.other;
   if (!onLine) return false;
@@ -1153,7 +1158,7 @@ async function poll() {
     const response = await fetch("/api/vehicles", { cache: "no-store" });
     const payload = await response.json();
     state.hasKey = !!payload.hasKey;
-    state.vehicles = payload.vehicles || [];
+    state.vehicles = (payload.vehicles || []).filter((vehicle) => !isCoach(vehicle));
     state.message = payload.message || "";
     state.feedErrors = payload.feedErrors || [];
     state.fetchedAt = payload.fetchedAt;
@@ -1166,7 +1171,8 @@ async function poll() {
   updateCounts();
   renderTrains();
   const selected = state.vehicles.find((item) => item.id === state.selectedId);
-  if (selected && !$("detail").hidden) fillFacts(selected);
+  if (state.selectedId && !selected) closeDetail();
+  else if (selected && !$("detail").hidden) fillFacts(selected);
   applyMap();
 }
 
