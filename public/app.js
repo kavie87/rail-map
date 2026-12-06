@@ -4,6 +4,15 @@ const STYLES = {
   dark: "https://tiles.openfreemap.org/styles/dark",
 };
 
+const FLEET_NAMES = [
+  ["working", "Working"],
+  ["intercity", "Intercity"],
+  ["regional", "Regional"],
+  ["other", "Other working"],
+  ["heritage", "Heritage"],
+  ["unknown", "Unknown"],
+];
+const FLEET_IDS = new Set(FLEET_NAMES.map(([id]) => id));
 const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "M", "L1", "L2", "L3", "L4", "LX", "NLR"];
 const GROUP_ORDER = ["Sydney Trains", "Intercity", "Metro", "Light rail"];
 const COLOUR_KEY = "sydney-rail-colours";
@@ -23,7 +32,7 @@ const state = {
   feedErrors: [],
   fetchedAt: null,
   selectedId: null,
-  fleet: "",
+  fleets: new Set(),
 };
 
 let lineFeatures = [];
@@ -40,8 +49,9 @@ function loadPrefs() {
     const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
     if (typeof prefs.other === "boolean") state.other = prefs.other;
     if (typeof prefs.hideStale === "boolean") state.hideStale = prefs.hideStale;
-    if ((prefs.mapv === 2 || prefs.mapv === 3) && STYLES[prefs.basemap]) state.basemap = prefs.basemap;
-    if (["working", "intercity", "regional", "other", "heritage", "unknown"].includes(prefs.fleet)) state.fleet = prefs.fleet;
+    if ((prefs.mapv === 2 || prefs.mapv === 3 || prefs.mapv === 4) && STYLES[prefs.basemap]) state.basemap = prefs.basemap;
+    const savedFleets = Array.isArray(prefs.fleets) ? prefs.fleets : (prefs.fleet ? [prefs.fleet] : []);
+    for (const id of savedFleets) if (FLEET_IDS.has(id)) state.fleets.add(id);
   } catch {
     /* keep defaults */
   }
@@ -53,8 +63,8 @@ function savePrefs() {
     other: state.other,
     hideStale: state.hideStale,
     basemap: state.basemap,
-    fleet: state.fleet,
-    mapv: 3,
+    fleets: [...state.fleets],
+    mapv: 4,
   }));
 }
 
@@ -343,24 +353,24 @@ function fleetOf(vehicle) {
   return "unknown";
 }
 
-function isPlant(vehicle) {
+function isLocomotiveOrPlant(vehicle) {
   const route = (vehicle.routeId || "").toUpperCase();
-  const label = vehicle.label || "";
+  const label = `${vehicle.label || ""} ${vehicle.consist || ""}`;
   if (route.startsWith("RTTA")) return true;
-  if (/^(WOLL|PKLA|OTFD|GFCar)/i.test(label)) return true;
-  return /\bloc\b/i.test(label);
+  if (/^(WOLL|PKLA|OTFD|GFCar)/i.test(vehicle.label || "")) return true;
+  return /loc/i.test(label);
 }
 
 function isHeritage(vehicle) {
   const trip = (vehicle.tripId || "").toLowerCase();
   if (!trip.startsWith("nontimetabled.")) return false;
-  return !isPlant(vehicle);
+  if (isLocomotiveOrPlant(vehicle)) return false;
+  return (vehicle.headsign || "").trim().length > 0;
 }
 
 function isOtherWorking(vehicle) {
   const trip = (vehicle.tripId || "").toLowerCase();
-  if (!trip.startsWith("nontimetabled.")) return false;
-  return isPlant(vehicle);
+  return trip.startsWith("nontimetabled.") && !isHeritage(vehicle);
 }
 
 function popColour(hex) {
@@ -531,14 +541,14 @@ function renderLines() {
 
 function renderTrains() {
   const visible = state.vehicles.filter((vehicle) => {
-    if (state.fleet && fleetOf(vehicle) !== state.fleet) return false;
+    if (state.fleets.size && !state.fleets.has(fleetOf(vehicle))) return false;
     if (state.hideStale && isStale(vehicle)) return false;
     const query = state.query.trim().toLowerCase();
     if (query && ![vehicle.run, vehicle.line, vehicle.name, vehicle.routeId, vehicle.label]
       .some((part) => String(part || "").toLowerCase().includes(query))) return false;
-    // A chosen fleet lists every train in that group. Line checkboxes only
-    // narrow the list when All trains is selected.
-    if (!state.fleet) {
+    // Chosen groups list every matching train. Line checkboxes only
+    // narrow the list when no group is selected.
+    if (!state.fleets.size) {
       const onLine = vehicle.line ? state.lines.has(vehicle.line) : state.other;
       if (!onLine) return false;
     }
@@ -818,8 +828,20 @@ function closeDetail() {
 }
 
 function shownOpacity(sharp) {
-  if (!state.fleet) return sharp;
-  return ["case", ["==", ["get", "fleet"], state.fleet], sharp, 0.14];
+  if (!state.fleets.size) return sharp;
+  return ["case", ["in", ["get", "fleet"], ["literal", [...state.fleets]]], sharp, 0.14];
+}
+
+function fleetLabel() {
+  if (!state.fleets.size) return "All trains";
+  return FLEET_NAMES.filter(([id]) => state.fleets.has(id)).map(([, name]) => name).join(", ");
+}
+
+function syncFleetMenu() {
+  for (const box of document.querySelectorAll("#fleet-options input")) {
+    box.checked = state.fleets.has(box.value);
+  }
+  $("fleet-label").textContent = fleetLabel();
 }
 
 function applyMap() {
@@ -1173,7 +1195,7 @@ function wire() {
   $("show-other").checked = state.other;
   $("hide-stale").checked = state.hideStale;
   $("basemap").value = state.basemap;
-  $("fleet").value = state.fleet;
+  syncFleetMenu();
 
   $("search").addEventListener("input", (event) => {
     state.query = event.target.value;
@@ -1188,11 +1210,19 @@ function wire() {
     fit(boundsFor(() => true), 8);
   });
   $("basemap").addEventListener("change", (event) => setBasemap(event.target.value));
-  $("fleet").addEventListener("change", (event) => {
-    state.fleet = event.target.value;
+  $("fleet-options").addEventListener("change", (event) => {
+    const box = event.target;
+    if (!box || box.type !== "checkbox" || !FLEET_IDS.has(box.value)) return;
+    if (box.checked) state.fleets.add(box.value);
+    else state.fleets.delete(box.value);
+    $("fleet-label").textContent = fleetLabel();
     savePrefs();
     renderTrains();
     applyMap();
+  });
+  document.addEventListener("click", (event) => {
+    const menu = $("fleet-menu");
+    if (menu && !menu.contains(event.target)) menu.open = false;
   });
   $("detail-close").addEventListener("click", closeDetail);
   $("show-other").addEventListener("change", (event) => {

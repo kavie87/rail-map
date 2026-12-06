@@ -164,6 +164,40 @@ h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: 
 #search:focus, #key-input:focus { border-color: #5d87a8; }
 
 .tool-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.fleet-menu { position: relative; }
+.fleet-menu summary {
+  list-style: none;
+  padding: 6px 8px;
+  cursor: pointer;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.fleet-menu summary::-webkit-details-marker { display: none; }
+.fleet-menu[open] summary { border-color: #3d5d7c; background: #243246; }
+.fleet-menu > div {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 190px;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.fleet-menu label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.fleet-menu label:hover { background: var(--panel-2); }
 .tool-row button, .tool-row select, footer button, .dialog-actions button {
   padding: 6px 8px;
   cursor: pointer;
