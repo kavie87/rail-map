@@ -142,7 +142,13 @@ MIME = {
 }
 
 _lock = threading.Lock()
+_fetch_lock = threading.Lock()
+# Transport for NSW allows about 5 calls a second. A refresh asks for every
+# feed, so the later light-rail calls were the ones that came back as HTTP 429.
+_pace_lock = threading.Lock()
+_last_call = 0.0
 _cache = {"at": 0.0, "key": "", "payload": None}
+_feed_vehicles = {}
 _trips = {"at": 0.0, "key": "", "by_id": {}}
 _lines = {"by_route": {}, "by_line": {}}
 _place = {"names": {}, "stations": []}
@@ -512,6 +518,12 @@ def trip_payload(trip_id, lat, lon):
 
 
 def fetch_url(url, key, timeout=25):
+    global _last_call
+    with _pace_lock:
+        wait = 0.25 - (time.time() - _last_call)
+        if wait > 0:
+            time.sleep(wait)
+        _last_call = time.time()
     request = urllib.request.Request(
         url,
         headers={
@@ -549,6 +561,13 @@ def fetch_vehicles(key):
     errors = []
     for name, urls in FEEDS:
         vehicles, error = fetch_feed(name, urls, key)
+        if vehicles:
+            _feed_vehicles[name] = vehicles
+        elif _feed_vehicles.get(name) and error and "HTTP 429" in error:
+            # A brief rate limit. Keep the trams from the previous refresh
+            # and don't flash the warning while the trains are still there.
+            vehicles = _feed_vehicles[name]
+            error = None
         if error and not vehicles:
             errors.append(error)
         for vehicle in vehicles:
@@ -588,12 +607,17 @@ def vehicle_payload():
     with _lock:
         if _cache["payload"] and _cache["key"] == key and now - _cache["at"] < 15:
             return _cache["payload"]
-    payload = fetch_vehicles(key)
-    with _lock:
-        _cache["payload"] = payload
-        _cache["key"] = key
-        _cache["at"] = time.time()
-    return payload
+    # One refresh at a time. Overlapping visitors were doubling the calls.
+    with _fetch_lock:
+        with _lock:
+            if _cache["payload"] and _cache["key"] == key and time.time() - _cache["at"] < 15:
+                return _cache["payload"]
+        payload = fetch_vehicles(key)
+        with _lock:
+            _cache["payload"] = payload
+            _cache["key"] = key
+            _cache["at"] = time.time()
+        return payload
 
 
 def status_payload():
