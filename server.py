@@ -176,6 +176,10 @@ def effective_key():
     return os.environ.get("TFNSW_API_KEY", "").strip()
 
 
+def key_locked():
+    return os.environ.get("TFNSW_LOCK_KEY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def save_key(key):
     config = read_config()
     if key:
@@ -530,6 +534,7 @@ def fetch_vehicles(key):
     return {
         "ok": bool(vehicles) or not errors,
         "hasKey": True,
+        "keyLocked": key_locked(),
         "fetchedAt": int(time.time() * 1000),
         "vehicles": vehicles,
         "feedErrors": errors,
@@ -543,6 +548,7 @@ def vehicle_payload():
         return {
             "ok": False,
             "hasKey": False,
+            "keyLocked": key_locked(),
             "fetchedAt": None,
             "vehicles": [],
             "feedErrors": [],
@@ -565,6 +571,7 @@ def status_payload():
     return {
         "ok": True,
         "hasKey": bool(effective_key()),
+        "keyLocked": key_locked(),
         "lines": len(_lines["by_line"]),
         "vehicles": len(cached.get("vehicles") or []),
         "fetchedAt": cached.get("fetchedAt"),
@@ -625,9 +632,12 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self.send_error(400)
             return
+        if key_locked():
+            self.send_error(403)
+            return
         key = str(body.get("key") or "").strip()
         save_key(key)
-        self.send_json({"ok": True, "hasKey": bool(effective_key())})
+        self.send_json({"ok": True, "hasKey": bool(effective_key()), "keyLocked": False})
 
     def send_json(self, payload):
         body = json.dumps(payload).encode("utf-8")

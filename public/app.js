@@ -19,6 +19,7 @@ const state = {
   lines: new Set(),
   vehicles: [],
   hasKey: false,
+  keyLocked: false,
   message: "",
   feedErrors: [],
   fetchedAt: null,
@@ -579,6 +580,11 @@ function renderTrains() {
   $("trains").innerHTML = rows + more;
 }
 
+function applyKeyLock() {
+  const button = $("key-open");
+  if (button) button.hidden = state.keyLocked;
+}
+
 function setStatus() {
   const button = $("status");
   button.className = "status";
@@ -1123,6 +1129,8 @@ async function poll() {
     const response = await fetch("/api/vehicles", { cache: "no-store" });
     const payload = await response.json();
     state.hasKey = !!payload.hasKey;
+    state.keyLocked = !!payload.keyLocked;
+    applyKeyLock();
     state.vehicles = payload.vehicles || [];
     state.message = payload.message || "";
     state.feedErrors = payload.feedErrors || [];
@@ -1248,7 +1256,10 @@ function wire() {
     const vehicle = state.vehicles.find((item) => item.id === button.dataset.id);
     if (vehicle) focusTrain(vehicle);
   });
-  $("status").addEventListener("click", () => $("key-dialog").showModal());
+  $("status").addEventListener("click", () => {
+    if (state.keyLocked) return;
+    $("key-dialog").showModal();
+  });
   $("key-open").addEventListener("click", () => $("key-dialog").showModal());
   $("key-cancel").addEventListener("click", () => $("key-dialog").close());
   $("colours-reset").addEventListener("click", resetColours);

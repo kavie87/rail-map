@@ -6,6 +6,7 @@ services:
       - "8787:8787"
     environment:
       TFNSW_API_KEY: ${TFNSW_API_KEY:-}
+      TFNSW_LOCK_KEY: ${TFNSW_LOCK_KEY:-}
       CONFIG_PATH: /app/config/config.json
     volumes:
       - rail-config:/app/config

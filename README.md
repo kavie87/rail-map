@@ -41,6 +41,7 @@ services:
       - "8787:8787"
     environment:
       TFNSW_API_KEY: ${TFNSW_API_KEY:-}
+      TFNSW_LOCK_KEY: ${TFNSW_LOCK_KEY:-}
       CONFIG_PATH: /app/config/config.json
     volumes:
       - rail-config:/app/config
@@ -51,6 +52,8 @@ volumes:
 ```
 
 The first start downloads the timetables and builds a local index. That takes about a minute. The key stays in the `rail-config` volume, or in `.env`, and is not written into the image.
+
+On a copy that other people can open, set `TFNSW_LOCK_KEY=1` as well. The page then hides the API key button, and the server refuses any request to change or remove the key. The key itself is never sent to the browser.
 
 In Portainer, add a stack with the web editor, paste that compose file, and set `TFNSW_API_KEY` in the stack environment. If the image is private to the registry, use **Build** from this repository instead of pulling it.
 
