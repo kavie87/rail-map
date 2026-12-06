@@ -253,6 +253,140 @@ def nearest_station(lat, lon):
     return f"{where} {best['name']}"
 
 
+# The letter in a Sydney Trains trip, and in the realtime vehicle model, is the
+# fleet that is rostered. TfNSW publishes these names for passenger trains.
+SET_NAMES = {
+    "A": "Waratah",
+    "B": "Waratah Series 2",
+    "C": "C Set",
+    "D": "Mariyung",
+    "H": "Oscar",
+    "J": "Hunter Railcar",
+    "K": "K Set",
+    "M": "Millennium",
+    "N": "Endeavour",
+    "P": "Xplorer",
+    "S": "S Set",
+    "T": "Tangara",
+    "V": "V Set",
+    "X": "XPT",
+    "Z": "Heritage",
+    "G": "Freight",
+    "I": "Track inspection",
+    "L": "Light locomotive",
+    "O": "Other",
+    "Q": "Track machine",
+    "U": "Bus",
+    "W": "Fast freight",
+    "Y": "Other",
+}
+
+
+def _proto_fields(buf):
+    """Yield (field number, value) for a protobuf message. Values are ints or bytes."""
+    index = 0
+    size = len(buf)
+    while index < size:
+        key, index = _varint(buf, index)
+        if index > size:
+            return
+        number, wire = key >> 3, key & 7
+        if wire == 0:
+            value, index = _varint(buf, index)
+            yield number, value
+        elif wire == 2:
+            length, index = _varint(buf, index)
+            end = index + length
+            if end > size:
+                return
+            yield number, buf[index:end]
+            index = end
+        elif wire == 5:
+            index += 4
+        elif wire == 1:
+            index += 8
+        else:
+            return
+
+
+def _varint(buf, index):
+    number = 0
+    shift = 0
+    size = len(buf)
+    while index < size and shift < 70:
+        byte = buf[index]
+        index += 1
+        number |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return number, index
+        shift += 7
+    return number, index + 1
+
+
+def _vehicle_model(vehicle_bytes):
+    """Fleet code from the TfNSW vehicle descriptor (extension 1007, field 3)."""
+    for field, value in _proto_fields(vehicle_bytes):
+        if field != 8 or not isinstance(value, (bytes, bytearray)):
+            continue
+        for descriptor_field, descriptor in _proto_fields(value):
+            if descriptor_field != 1007 or not isinstance(descriptor, (bytes, bytearray)):
+                continue
+            for model_field, model in _proto_fields(descriptor):
+                if model_field == 3 and isinstance(model, (bytes, bytearray)):
+                    return model.decode("utf-8", "replace").strip()
+    return ""
+
+
+def raw_vehicle_models(raw):
+    """Entity id to the fleet model actually running. Empty if the feed has none."""
+    found = {}
+    try:
+        for number, entity in _proto_fields(raw):
+            if number != 2 or not isinstance(entity, (bytes, bytearray)):
+                continue
+            entity_id = ""
+            model = ""
+            for field, value in _proto_fields(entity):
+                if field == 1 and isinstance(value, (bytes, bytearray)):
+                    entity_id = value.decode("utf-8", "replace")
+                elif field == 4 and isinstance(value, (bytes, bytearray)):
+                    model = _vehicle_model(value)
+            if entity_id and model:
+                found[entity_id] = model
+    except Exception:
+        return found
+    return found
+
+
+def trip_set(trip_id):
+    """Scheduled set letter and car count from a Sydney Trains trip id."""
+    parts = (trip_id or "").split(".")
+    code = ""
+    cars = None
+    for index in range(len(parts) - 1):
+        letter = parts[index]
+        count = parts[index + 1]
+        if len(letter) == 1 and letter in SET_NAMES and count.isdigit():
+            code = letter
+            cars = int(count)
+    return code, cars
+
+
+def fleet_name(code):
+    text = (code or "").strip()
+    if not text:
+        return ""
+    named = SET_NAMES.get(text)
+    if named:
+        return named
+    # NSW TrainLink and Metro send the name itself ("Endeavour", "XPT").
+    if len(text) == 1:
+        return ""
+    if text == "USet-Urbos3":
+        return "Urbos 3"
+    return text
+
+
 def consist_fields(vehicle_id):
     text = (vehicle_id or "").strip()
     parts = [part for part in text.split(".") if part]
@@ -276,6 +410,7 @@ def run_number(trip_id, label):
 def decode_feed(raw):
     feed = gtfs_realtime_pb2.FeedMessage()
     feed.ParseFromString(raw)
+    models = raw_vehicle_models(raw)
     found = []
     for entity in feed.entity:
         if not entity.HasField("vehicle"):
@@ -304,6 +439,12 @@ def decode_feed(raw):
         if info is None and (route_id.upper().startswith("4T") or route_id.upper().startswith("CTY")):
             info = {"line": "", "name": "Regional", "color": "#312E81", "group": "Regional"}
         consist, cars = consist_fields(descriptor.id)
+        code, trip_cars = trip_set(trip_id)
+        # The vehicle model is the set out on the line. The trip id is the
+        # timetable plan, used when a feed does not send the model.
+        train = fleet_name(models.get(entity.id, "")) or fleet_name(code)
+        if cars is None and trip_cars:
+            cars = trip_cars
         found.append({
             "id": vid or f"{trip_id}:{lat:.4f}:{lon:.4f}",
             "run": run_number(trip_id, label),
@@ -322,6 +463,7 @@ def decode_feed(raw):
             "headsign": descriptor.label or "",
             "consist": consist,
             "cars": cars,
+            "train": train,
         })
     return found
 

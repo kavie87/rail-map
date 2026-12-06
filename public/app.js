@@ -767,6 +767,7 @@ function fillFacts(vehicle) {
   $("fact-head").textContent = tripTitle(vehicle);
   $("fact-run").textContent = vehicle.run || "—";
   $("fact-run").style.color = popColour(colourFor(vehicle.line, vehicle.color));
+  $("fact-train").textContent = vehicle.train || "—";
   const consist = vehicle.consist || "";
   $("fact-consist").textContent = consist.includes(".")
     ? consist.split(".").join(" · ")
@@ -1121,7 +1122,7 @@ function showTrainPopup(feature, lngLat) {
     `<div class="pop">
       <div class="pop-run" style="color:${esc(colour)}">${esc(vehicle.run)}</div>
       <div>${esc(title)}</div>
-      <div class="muted">${esc(vehicle.routeId || "no route id")}</div>
+      <div class="muted">${esc(vehicle.train || vehicle.routeId || "no route id")}</div>
       <div class="muted">${esc(ago(vehicle.timestamp))}</div>
     </div>`
   ).addTo(map);
