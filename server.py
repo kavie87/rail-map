@@ -171,29 +171,9 @@ def read_config():
 
 def effective_key():
     env_key = os.environ.get("TFNSW_API_KEY", "").strip()
-    if key_locked():
+    if env_key:
         return env_key
-    file_key = str(read_config().get("tfnswApiKey") or "").strip()
-    if file_key:
-        return file_key
-    return env_key
-
-
-def key_locked():
-    return os.environ.get("TFNSW_LOCK_KEY", "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def save_key(key):
-    config = read_config()
-    if key:
-        config["tfnswApiKey"] = key
-    else:
-        config.pop("tfnswApiKey", None)
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    with _lock:
-        _cache["payload"] = None
-        _cache["at"] = 0
+    return str(read_config().get("tfnswApiKey") or "").strip()
 
 
 def load_stops():
@@ -537,7 +517,6 @@ def fetch_vehicles(key):
     return {
         "ok": bool(vehicles) or not errors,
         "hasKey": True,
-        "keyLocked": key_locked(),
         "fetchedAt": int(time.time() * 1000),
         "vehicles": vehicles,
         "feedErrors": errors,
@@ -551,11 +530,10 @@ def vehicle_payload():
         return {
             "ok": False,
             "hasKey": False,
-            "keyLocked": key_locked(),
             "fetchedAt": None,
             "vehicles": [],
             "feedErrors": [],
-            "message": "Add a Transport for NSW API key to show live trains.",
+            "message": "Set TFNSW_API_KEY on the server to show live trains.",
         }
     now = time.time()
     with _lock:
@@ -574,7 +552,6 @@ def status_payload():
     return {
         "ok": True,
         "hasKey": bool(effective_key()),
-        "keyLocked": key_locked(),
         "lines": len(_lines["by_line"]),
         "vehicles": len(cached.get("vehicles") or []),
         "fetchedAt": cached.get("fetchedAt"),
@@ -621,27 +598,6 @@ class Handler(BaseHTTPRequestHandler):
         mime = MIME.get(file.suffix, "application/octet-stream")
         self.send_bytes(file.read_bytes(), mime, cache="vendor" in file.parts)
 
-    def do_POST(self):
-        if urlparse(self.path).path != "/api/key":
-            self.send_error(404)
-            return
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        if length > 8192:
-            self.send_error(413)
-            return
-        raw = self.rfile.read(length) if length else b"{}"
-        try:
-            body = json.loads(raw.decode("utf-8") or "{}")
-        except json.JSONDecodeError:
-            self.send_error(400)
-            return
-        if key_locked():
-            self.send_error(403)
-            return
-        key = str(body.get("key") or "").strip()
-        save_key(key)
-        self.send_json({"ok": True, "hasKey": bool(effective_key()), "keyLocked": False})
-
     def send_json(self, payload):
         body = json.dumps(payload).encode("utf-8")
         self.send_bytes(body, "application/json; charset=utf-8", cache=False)
@@ -662,7 +618,7 @@ def main():
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Sydney rail map at http://127.0.0.1:{PORT}")
     if not effective_key():
-        print("No TfNSW API key yet. The coloured lines still load. Add a key in the page or config.json.")
+        print("No TfNSW API key yet. The coloured lines still load. Set TFNSW_API_KEY.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -19,7 +19,6 @@ const state = {
   lines: new Set(),
   vehicles: [],
   hasKey: false,
-  keyLocked: false,
   message: "",
   feedErrors: [],
   fetchedAt: null,
@@ -549,7 +548,7 @@ function renderTrains() {
   const count = $("train-count");
   count.textContent = state.hasKey ? `${visible.length}` : "";
   if (!state.hasKey) {
-    $("trains").innerHTML = `<p class="empty">The coloured lines are on the map. Add an API key to drop live trains onto them.</p>`;
+    $("trains").innerHTML = `<p class="empty">The coloured lines are on the map. Live trains need TFNSW_API_KEY on the server.</p>`;
     return;
   }
   if (!shown.length) {
@@ -578,11 +577,6 @@ function renderTrains() {
     ? `<p class="more">Showing ${shown.length} of ${visible.length}. Search to narrow the list.</p>`
     : "";
   $("trains").innerHTML = rows + more;
-}
-
-function applyKeyLock() {
-  const button = $("key-open");
-  if (button) button.hidden = state.keyLocked;
 }
 
 function setStatus() {
@@ -1129,8 +1123,6 @@ async function poll() {
     const response = await fetch("/api/vehicles", { cache: "no-store" });
     const payload = await response.json();
     state.hasKey = !!payload.hasKey;
-    state.keyLocked = !!payload.keyLocked;
-    applyKeyLock();
     state.vehicles = payload.vehicles || [];
     state.message = payload.message || "";
     state.feedErrors = payload.feedErrors || [];
@@ -1256,37 +1248,7 @@ function wire() {
     const vehicle = state.vehicles.find((item) => item.id === button.dataset.id);
     if (vehicle) focusTrain(vehicle);
   });
-  $("status").addEventListener("click", () => {
-    if (state.keyLocked) return;
-    $("key-dialog").showModal();
-  });
-  $("key-open").addEventListener("click", () => $("key-dialog").showModal());
-  $("key-cancel").addEventListener("click", () => $("key-dialog").close());
   $("colours-reset").addEventListener("click", resetColours);
-  $("key-clear").addEventListener("click", async () => {
-    $("key-input").value = "";
-    await saveKey("");
-    $("key-dialog").close();
-  });
-  $("key-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    await saveKey($("key-input").value.trim());
-    $("key-dialog").close();
-  });
-}
-
-async function saveKey(key) {
-  const response = await fetch("/api/key", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key }),
-  });
-  if (!response.ok) {
-    state.message = "The key could not be saved.";
-    setBanner();
-    return;
-  }
-  await poll();
 }
 
 async function main() {

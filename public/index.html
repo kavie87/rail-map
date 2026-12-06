@@ -55,7 +55,6 @@
       <div id="trains" class="trains"></div>
       <p id="banner" class="banner" hidden></p>
       <footer>
-        <button type="button" id="key-open">API key</button>
         <button type="button" id="colours-reset">Official colours</button>
         <p>Route shapes and colours © Transport for NSW, CC BY 4.0. Map data © OpenStreetMap contributors, OpenFreeMap.</p>
       </footer>
@@ -81,23 +80,7 @@
     </section>
   </div>
 
-  <dialog id="key-dialog">
-    <form id="key-form">
-      <h2>Live trains</h2>
-      <p>Live positions use your Transport for NSW API key. Sydney Trains v2 covers the electrified network. The NSW TrainLink vehicle-positions feed covers intercity and regional trains. Paste the key here. It stays in <code>config.json</code> on this computer.</p>
-      <label>API key
-        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="apikey value">
-      </label>
-      <div class="dialog-actions">
-        <button type="submit">Save</button>
-        <button type="button" id="key-clear">Remove</button>
-        <button type="button" id="key-cancel">Close</button>
-      </div>
-      <p class="hint"><a href="https://opendata.transport.nsw.gov.au/" target="_blank" rel="noreferrer">opendata.transport.nsw.gov.au</a></p>
-    </form>
-  </dialog>
-
   <script src="vendor/maplibre-gl.js"></script>
-  <script src="app.js?v=25"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>
