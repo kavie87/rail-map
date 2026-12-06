@@ -678,6 +678,28 @@ function labelFont() {
   return ["Noto Sans Regular"];
 }
 
+function ensureTrainArrow() {
+  if (map.hasImage("train-arrow")) return;
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const cx = size / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, 1);
+  ctx.lineTo(cx + 9, 18);
+  ctx.lineTo(cx - 9, 18);
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#10161c";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  map.addImage("train-arrow", ctx.getImageData(0, 0, size, size), { pixelRatio: 2 });
+}
+
 function emptyCollection() {
   return { type: "FeatureCollection", features: [] };
 }
@@ -907,6 +929,11 @@ function applyMap() {
     ));
     map.setPaintProperty("trains-dot", "circle-stroke-opacity", shownOpacity(1));
   }
+  if (map.getLayer("trains-arrow")) {
+    map.setPaintProperty("trains-arrow", "icon-opacity", shownOpacity(
+      ["case", ["==", ["get", "stale"], 1], 0.45, 1],
+    ));
+  }
   for (const id of ["trains-code", "trains-run"]) {
     if (!map.getLayer(id)) continue;
     map.setPaintProperty(id, "text-opacity", shownOpacity(1));
@@ -982,6 +1009,7 @@ function addLayers() {
     },
   }, before);
 
+  ensureTrainArrow();
   map.addLayer({
     id: "trains-dot",
     type: "circle",
@@ -992,6 +1020,24 @@ function addLayers() {
       "circle-stroke-color": "#ffffff",
       "circle-stroke-width": 1.5,
       "circle-opacity": ["case", ["==", ["get", "stale"], 1], 0.45, 1],
+    },
+  });
+  map.addLayer({
+    id: "trains-arrow",
+    type: "symbol",
+    source: "trains",
+    filter: [">=", ["get", "bearing"], 0],
+    layout: {
+      "icon-image": "train-arrow",
+      "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.85, 12, 1.05, 15, 1.2],
+      "icon-rotate": ["get", "bearing"],
+      "icon-rotation-alignment": "map",
+      "icon-pitch-alignment": "map",
+      "icon-allow-overlap": true,
+      "icon-ignore-placement": true,
+    },
+    paint: {
+      "icon-opacity": ["case", ["==", ["get", "stale"], 1], 0.45, 1],
     },
   });
   map.addLayer({
@@ -1084,7 +1130,7 @@ function showTrainPopup(feature, lngLat) {
 function bindMapEvents() {
   if (eventsBound) return;
   eventsBound = true;
-  const trainLayers = ["trains-dot", "trains-code", "trains-run", "trains-label"];
+  const trainLayers = ["trains-dot", "trains-arrow", "trains-code", "trains-run", "trains-label"];
   map.on("click", (event) => {
     const present = trainLayers.filter((id) => map.getLayer(id));
     const hits = present.length
@@ -1115,7 +1161,7 @@ function bindMapEvents() {
     ).addTo(map);
   });
   map.on("mousemove", (event) => {
-    const present = ["lines-dash", "lines-color", "trains-dot", "trains-code", "trains-run", "trains-label"].filter((id) => map.getLayer(id));
+    const present = ["lines-dash", "lines-color", "trains-dot", "trains-arrow", "trains-code", "trains-run", "trains-label"].filter((id) => map.getLayer(id));
     const hits = present.length ? map.queryRenderedFeatures(event.point, { layers: present }) : [];
     map.getCanvas().style.cursor = hits.length ? "pointer" : "";
   });
