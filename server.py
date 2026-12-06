@@ -292,6 +292,8 @@ def decode_feed(raw):
         speed = round(float(position.speed) * 3.6, 1) if position.HasField("speed") else None
         timestamp = int(vehicle.timestamp) if vehicle.HasField("timestamp") and vehicle.timestamp else None
         info = match_line(route_id, label)
+        if info is None and (route_id.upper().startswith("4T") or route_id.upper().startswith("CTY")):
+            info = {"line": "", "name": "Regional", "color": "#312E81", "group": "Regional"}
         consist, cars = consist_fields(descriptor.id)
         found.append({
             "id": vid or f"{trip_id}:{lat:.4f}:{lon:.4f}",

@@ -720,7 +720,7 @@ function delayLabel(seconds) {
 }
 
 function fillFacts(vehicle) {
-  $("fact-head").textContent = vehicle.headsign || vehicle.label || "Working";
+  $("fact-head").textContent = tripTitle(vehicle);
   $("fact-run").textContent = vehicle.run || "—";
   $("fact-run").style.color = popColour(colourFor(vehicle.line, vehicle.color));
   const consist = vehicle.consist || "";
@@ -728,8 +728,10 @@ function fillFacts(vehicle) {
     ? consist.split(".").join(" · ")
     : (consist || "—");
   $("fact-cars").textContent = vehicle.cars ? `${vehicle.cars} cars` : "—";
-  const route = [vehicle.line, vehicle.routeId].filter(Boolean).join(" · ");
-  $("fact-route").textContent = route || vehicle.name || "—";
+  const route = vehicle.line
+    ? [vehicle.line, vehicle.routeId].filter(Boolean).join(" · ")
+    : (vehicle.name || vehicle.routeId || "—");
+  $("fact-route").textContent = route;
   $("fact-position").textContent = `${Number(vehicle.lat).toFixed(5)}, ${Number(vehicle.lon).toFixed(5)}`;
   const bearing = vehicle.bearing == null ? "—" : `${Math.round(vehicle.bearing)}°`;
   const speed = vehicle.speed == null ? "" : `${vehicle.speed} km/h`;
@@ -1046,12 +1048,12 @@ function showTrainPopup(feature, lngLat) {
     color: feature.properties.color,
   };
   const colour = colourFor(vehicle.line, vehicle.color);
-  const title = vehicle.line ? `${vehicle.line} ${vehicle.name}` : vehicle.name;
+  const title = vehicle.line ? `${vehicle.line} ${vehicle.name}` : tripTitle(vehicle);
   popup.setLngLat(lngLat).setHTML(
     `<div class="pop">
       <div class="pop-run" style="color:${esc(colour)}">${esc(vehicle.run)}</div>
       <div>${esc(title)}</div>
-      <div class="muted">${esc(vehicle.routeId || "no route id")}${vehicle.label ? " · " + esc(vehicle.label) : ""}</div>
+      <div class="muted">${esc(vehicle.routeId || "no route id")}</div>
       <div class="muted">${esc(ago(vehicle.timestamp))}</div>
     </div>`
   ).addTo(map);
