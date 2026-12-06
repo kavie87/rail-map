@@ -13,6 +13,14 @@ const FLEET_NAMES = [
   ["unknown", "Unknown"],
 ];
 const FLEET_IDS = new Set(FLEET_NAMES.map(([id]) => id));
+// Fleet choices that have their own coloured lines. Coaches are not in this list.
+const FLEET_GROUPS = {
+  working: "Sydney Trains",
+  intercity: "Intercity",
+  regional: "Regional",
+  metro: "Metro",
+  lightrail: "Light rail",
+};
 const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "REG", "M", "L1", "L2", "L3", "L4", "LX", "NLR"];
 const GROUP_ORDER = ["Sydney Trains", "Intercity", "Regional", "Metro", "Light rail"];
 const COLOUR_KEY = "sydney-rail-colours";
@@ -342,13 +350,14 @@ function collapseColours(features) {
 }
 
 function fleetOf(vehicle) {
+  if (isCoach(vehicle)) return "other";
   if (vehicle.group === "Sydney Trains") return "working";
   if (vehicle.group === "Intercity") return "intercity";
   if (vehicle.group === "Metro") return "metro";
   if (vehicle.group === "Light rail") return "lightrail";
   if (vehicle.group === "Regional" || vehicle.line === "REG") return "regional";
   const route = (vehicle.routeId || "").toUpperCase();
-  if (route.startsWith("CTY") || route.startsWith("4T")) return "regional";
+  if (route.startsWith("CTY") || route.startsWith("4T.T")) return "regional";
   if (isHeritage(vehicle)) return "heritage";
   if (isOtherWorking(vehicle)) return "other";
   return "unknown";
@@ -440,8 +449,12 @@ function isCoach(vehicle) {
 function trainMatches(vehicle) {
   if (isCoach(vehicle)) return false;
   if (state.hideStale && isStale(vehicle)) return false;
-  const onLine = vehicle.line ? state.lines.has(vehicle.line) : state.other;
-  if (!onLine) return false;
+  if (state.fleets.size) {
+    if (!state.fleets.has(fleetOf(vehicle))) return false;
+  } else {
+    const onLine = vehicle.line ? state.lines.has(vehicle.line) : state.other;
+    if (!onLine) return false;
+  }
   const query = state.query.trim().toLowerCase();
   if (!query) return true;
   return [vehicle.run, vehicle.line, vehicle.name, vehicle.routeId, vehicle.label]
@@ -645,6 +658,10 @@ function lineFilter() {
 }
 
 function lineOpacity() {
+  const groups = [...state.fleets].map((id) => FLEET_GROUPS[id]).filter(Boolean);
+  if (groups.length) {
+    return ["case", ["in", ["get", "group"], ["literal", groups]], 0.96, 0.12];
+  }
   const query = state.query.trim().toLowerCase();
   if (!query) return 0.94;
   const matched = catalog.filter(lineMatchesQuery).map((line) => line.code);
@@ -933,7 +950,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": "#070b10",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 2.2, 10, 3.4, 13, 5, 16, 6.2],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 4, 3.2, 7, 2.2, 10, 3.4, 13, 5, 16, 6.2],
       "line-opacity": 0.8,
       "line-offset": offsetExpr(),
     },
@@ -945,7 +962,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": ["get", "color"],
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.4, 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
       "line-opacity": 0.94,
       "line-offset": offsetExpr(),
     },
@@ -958,7 +975,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": ["get", "color"],
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.4, 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
       "line-opacity": 0.94,
       "line-offset": offsetExpr(),
       "line-dasharray": [2, 1.6],
@@ -981,7 +998,7 @@ function addLayers() {
     id: "trains-code",
     type: "symbol",
     source: "trains",
-    minzoom: 10,
+    minzoom: 5,
     layout: {
       "text-field": ["case", ["==", ["get", "scheduled"], 1], ["get", "line"], ""],
       "text-font": labelFont(),
@@ -1231,6 +1248,12 @@ function wire() {
     else state.fleets.delete(box.value);
     $("fleet-label").textContent = fleetLabel();
     savePrefs();
+    if (box.checked && box.value === "regional") {
+      state.lines.add("REG");
+      saveVisible();
+      renderLines();
+      fit(boundsFor((feature) => feature.properties.group === "Regional"), 6);
+    }
     renderTrains();
     applyMap();
   });
@@ -1276,6 +1299,15 @@ function wire() {
     const group = event.target.closest(".group-btn");
     if (!group) return;
     const codes = catalog.filter((line) => line.group === group.dataset.group).map((line) => line.code);
+    if (group.dataset.group === "Regional") {
+      for (const code of codes) state.lines.add(code);
+      saveVisible();
+      renderLines();
+      renderTrains();
+      applyMap();
+      fit(boundsFor((feature) => feature.properties.group === "Regional"), 6);
+      return;
+    }
     const allOn = codes.every((code) => state.lines.has(code));
     for (const code of codes) {
       if (allOn) state.lines.delete(code);
