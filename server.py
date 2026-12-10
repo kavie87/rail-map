@@ -226,6 +226,29 @@ def effective_key():
     return str(read_config().get("tfnswApiKey") or "").strip()
 
 
+def remember_key():
+    """Copy a stack environment key into the config volume.
+
+    Portainer drops TFNSW_API_KEY when the stack is updated. The volume
+    keeps the copy, and an empty environment variable does not erase it.
+    """
+    env_key = os.environ.get("TFNSW_API_KEY", "").strip()
+    if len(env_key) < 16 or env_key.startswith("$"):
+        return
+    config = read_config()
+    if config.get("tfnswApiKey") == env_key:
+        return
+    config["tfnswApiKey"] = env_key
+    try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temporary = CONFIG_PATH.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(CONFIG_PATH)
+    except OSError:
+        return
+    print("Saved the TfNSW key into the config volume.")
+
+
 def load_stops():
     if not STOPS_PATH.is_file():
         return
@@ -931,6 +954,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    remember_key()
     load_lines()
     load_stops()
     threading.Thread(target=build_timetable, name="timetable", daemon=True).start()
