@@ -133,12 +133,15 @@ function lineParts(geometry) {
 
 // MapLibre offsets to the right of the drawn direction, so a return trip
 // lands on the other side of the same track and one colour looks like two.
+// North-south lines point north. East-west lines point east. A tiny bend
+// must not flip one colour and leave a gap between the pair.
 function orientNorth(coords) {
   const start = coords[0];
   const end = coords[coords.length - 1];
-  if (end[1] < start[1] || (end[1] === start[1] && end[0] < start[0])) {
-    return coords.slice().reverse();
-  }
+  const dLon = end[0] - start[0];
+  const dLat = end[1] - start[1];
+  const eastWest = Math.abs(dLon) * 0.83 > Math.abs(dLat);
+  if (eastWest ? dLon < 0 : dLat < 0) return coords.slice().reverse();
   return coords;
 }
 
@@ -334,20 +337,10 @@ function besideKept(coord, cells) {
   return false;
 }
 
-function coveredShare(coords, cells) {
-  const step = Math.max(1, Math.floor(coords.length / 30));
-  let samples = 0;
-  let hits = 0;
-  for (let i = 0; i < coords.length; i += step) {
-    samples += 1;
-    if (besideKept(coords[i], cells)) hits += 1;
-  }
-  return samples ? hits / samples : 0;
-}
-
-// Several route variants share one colour. Keep a whole stroke, and drop a
-// later one only when it already lies along a stroke we kept. Cutting the
-// middle out leaves gaps.
+// Several route variants share one colour. Keep a stroke where it is the only
+// one, and drop the stretch where it already lies on a stroke we kept. A
+// branch that leaves the shared track stays, and it starts on that track so
+// the join is closed.
 function collapseColours(features) {
   const groups = new Map();
   for (const feature of features) {
@@ -361,12 +354,47 @@ function collapseColours(features) {
     const cells = new Map();
     for (const feature of group) {
       const coords = feature.geometry.coordinates;
-      if (cells.size && coveredShare(coords, cells) >= 0.82) continue;
-      remember(cells, coords);
-      out.push(feature);
+      const parts = cells.size ? trimShared(coords, cells) : [coords];
+      for (const part of parts) {
+        if (part.length < 2) continue;
+        remember(cells, part);
+        out.push({
+          type: "Feature",
+          properties: feature.properties,
+          geometry: { type: "LineString", coordinates: part },
+        });
+      }
     }
   }
   return out;
+}
+
+function trimShared(coords, cells) {
+  const covered = coords.map((coord) => besideKept(coord, cells));
+  const keep = covered.map((flag, index) => {
+    if (!flag) return true;
+    let from = index;
+    while (from > 0 && covered[from - 1]) from -= 1;
+    let to = index + 1;
+    while (to < covered.length && covered[to]) to += 1;
+    let length = 0;
+    for (let i = from + 1; i < to; i++) length += metres(coords[i - 1], coords[i]);
+    return length < 140;
+  });
+  const parts = [];
+  let current = [];
+  for (let i = 0; i < coords.length; i++) {
+    if (keep[i]) {
+      if (!current.length && i > 0) current.push(coords[i - 1]);
+      current.push(coords[i]);
+    } else if (current.length) {
+      current.push(coords[i]);
+      if (current.length >= 2) parts.push(current);
+      current = [];
+    }
+  }
+  if (current.length >= 2) parts.push(current);
+  return parts;
 }
 
 // Colours that share a corridor sit side by side. A line on its own stays
@@ -379,11 +407,12 @@ function seatLines(features) {
   for (const feature of features) {
     if (!SEAT_GROUPS.has(feature.properties.group)) continue;
     const line = feature.properties.line;
+    const seat = SAME_SLOT[line] || line;
     const coords = feature.geometry.coordinates;
     let previous = null;
     for (const coord of coords) {
       if (previous && metres(previous, coord) < 80) continue;
-      addSeatPoint(index, line, coord);
+      addSeatPoint(index, seat, coord);
       previous = coord;
     }
   }
@@ -395,17 +424,21 @@ function seatLines(features) {
     }
     const coords = feature.geometry.coordinates;
     const line = feature.properties.line;
-    const keys = coords.map((coord) => companyKey(coord, line, index));
+    const seat = SAME_SLOT[line] || line;
+    const keys = coords.map((coord) => companyKey(coord, seat, index));
     smoothCompany(keys, coords);
+    const desired = keys.map((key) => slotFor(seat, key));
+    const ramped = rampSlots(desired, coords);
+    const [denseCoords, denseSlots] = densifyRamp(coords, ramped);
     let start = 0;
-    for (let i = 1; i <= coords.length; i++) {
-      if (i < coords.length && keys[i] === keys[start]) continue;
-      const slice = coords.slice(start, Math.max(start + 1, i));
-      if (i < coords.length) slice.push(coords[i]);
+    for (let i = 1; i <= denseCoords.length; i++) {
+      if (i < denseCoords.length && quantSlot(denseSlots[i]) === quantSlot(denseSlots[start])) continue;
+      const slice = denseCoords.slice(start, Math.max(start + 1, i));
+      if (i < denseCoords.length) slice.push(denseCoords[i]);
       if (slice.length >= 2) {
         out.push({
           type: "Feature",
-          properties: { ...feature.properties, slot: slotFor(line, keys[start]) },
+          properties: { ...feature.properties, slot: quantSlot(denseSlots[start]) },
           geometry: { type: "LineString", coordinates: slice },
         });
       }
@@ -432,6 +465,7 @@ function companyKey(coord, line, index) {
       if (!bucket) continue;
       for (const other of bucket) {
         if (other.line === line) continue;
+        if (line !== "FR" && other.line === "FR") continue;
         if (metres(coord, other.coord) <= SHARE_NEAR) lines.add(other.line);
       }
     }
@@ -448,20 +482,88 @@ function smoothCompany(keys, coords) {
     start = i;
   }
   for (const [from, to] of runs) {
+    // The ends are the joins. Keep the real company there so a line arrives
+    // in the lane it shares, instead of stepping sideways at the junction.
+    if (from === 0 || to === keys.length) continue;
     let length = 0;
     for (let i = from + 1; i < to; i++) length += metres(coords[i - 1], coords[i]);
     if (length >= 180) continue;
-    const replacement = from > 0 ? keys[from - 1] : (to < keys.length ? keys[to] : null);
+    const replacement = keys[from - 1];
     if (!replacement) continue;
     for (let i = from; i < to; i++) keys[i] = replacement;
   }
 }
 
+function quantSlot(slot) {
+  return Math.round(slot * 2) / 2;
+}
+
+function densifyRamp(coords, slots) {
+  const outCoords = [coords[0]];
+  const outSlots = [slots[0]];
+  for (let i = 1; i < coords.length; i++) {
+    const dist = Math.max(metres(coords[i - 1], coords[i]), 1);
+    const change = Math.abs(slots[i] - slots[i - 1]);
+    let steps = change < 0.24 ? 1 : Math.ceil(change / 0.5);
+    if (steps > 1 && dist / steps < 50) steps = Math.max(1, Math.floor(dist / 50));
+    for (let step = 1; step <= steps; step++) {
+      const t = step / steps;
+      outCoords.push([
+        coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t,
+        coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t,
+      ]);
+      outSlots.push(slots[i - 1] + (slots[i] - slots[i - 1]) * t);
+    }
+  }
+  return [outCoords, outSlots];
+}
+
+// A companion change used to step a colour sideways in one vertex, which
+// reads as a broken join. Slide the lane across the change instead.
+function rampSlots(slots, coords) {
+  const out = slots.slice();
+  const runs = [];
+  let start = 0;
+  for (let i = 1; i <= slots.length; i++) {
+    if (i < slots.length && slots[i] === slots[start]) continue;
+    runs.push([start, i, slots[start]]);
+    start = i;
+  }
+  for (let run = 0; run < runs.length - 1; run++) {
+    const [fromA, toA, slotA] = runs[run];
+    const [, toB, slotB] = runs[run + 1];
+    if (slotA === slotB) continue;
+    const boundary = toA;
+    let left = boundary;
+    let travelled = 0;
+    while (left > fromA && travelled < 70) {
+      travelled += metres(coords[left - 1], coords[left]);
+      left -= 1;
+    }
+    let right = boundary;
+    travelled = 0;
+    while (right < toB - 1 && travelled < 70) {
+      travelled += metres(coords[right], coords[right + 1]);
+      right += 1;
+    }
+    const span = right - left;
+    if (span < 1) continue;
+    for (let i = left; i <= right; i++) {
+      out[i] = slotA + (slotB - slotA) * ((i - left) / span);
+    }
+  }
+  return out;
+}
+
 function slotFor(line, key) {
   const lines = key.split("|").sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
-  const index = lines.indexOf(line);
+  const passengers = lines.filter((code) => code !== "FR");
+  if (line === "FR") return passengers.length ? passengers.length : 0;
+  const index = passengers.indexOf(line);
   if (index < 0) return 0;
-  return index - (lines.length - 1) / 2;
+  // The first line stays on the track. Later colours sit beside it, so a
+  // line that continues through a junction does not jump across the others.
+  return index;
 }
 
 function fleetOf(vehicle) {
