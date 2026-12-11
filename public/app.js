@@ -251,7 +251,7 @@ function displayLines(features) {
       });
     }
   }
-  return collapseColours(out);
+  return seatLines(collapseColours(out));
 }
 
 // Join short pieces of one route that meet, so a line is not a row of dashes.
@@ -367,6 +367,101 @@ function collapseColours(features) {
     }
   }
   return out;
+}
+
+// Colours that share a corridor sit side by side. A line on its own stays
+// on the track. Light rail keeps its own alignment.
+const SEAT_GROUPS = new Set(["Sydney Trains", "Intercity", "Regional", "Metro"]);
+const SHARE_NEAR = 70;
+
+function seatLines(features) {
+  const index = new Map();
+  for (const feature of features) {
+    if (!SEAT_GROUPS.has(feature.properties.group)) continue;
+    const line = feature.properties.line;
+    const coords = feature.geometry.coordinates;
+    let previous = null;
+    for (const coord of coords) {
+      if (previous && metres(previous, coord) < 80) continue;
+      addSeatPoint(index, line, coord);
+      previous = coord;
+    }
+  }
+  const out = [];
+  for (const feature of features) {
+    if (!SEAT_GROUPS.has(feature.properties.group)) {
+      out.push(feature);
+      continue;
+    }
+    const coords = feature.geometry.coordinates;
+    const line = feature.properties.line;
+    const keys = coords.map((coord) => companyKey(coord, line, index));
+    smoothCompany(keys, coords);
+    let start = 0;
+    for (let i = 1; i <= coords.length; i++) {
+      if (i < coords.length && keys[i] === keys[start]) continue;
+      const slice = coords.slice(start, Math.max(start + 1, i));
+      if (i < coords.length) slice.push(coords[i]);
+      if (slice.length >= 2) {
+        out.push({
+          type: "Feature",
+          properties: { ...feature.properties, slot: slotFor(line, keys[start]) },
+          geometry: { type: "LineString", coordinates: slice },
+        });
+      }
+      start = i;
+    }
+  }
+  return out;
+}
+
+function addSeatPoint(index, line, coord) {
+  const key = cellKey(coord);
+  let bucket = index.get(key);
+  if (!bucket) index.set(key, bucket = []);
+  bucket.push({ line, coord });
+}
+
+function companyKey(coord, line, index) {
+  const lines = new Set([line]);
+  const cx = Math.round(coord[0] * 800);
+  const cy = Math.round(coord[1] * 800);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const bucket = index.get(`${cx + dx}:${cy + dy}`);
+      if (!bucket) continue;
+      for (const other of bucket) {
+        if (other.line === line) continue;
+        if (metres(coord, other.coord) <= SHARE_NEAR) lines.add(other.line);
+      }
+    }
+  }
+  return [...lines].sort().join("|");
+}
+
+function smoothCompany(keys, coords) {
+  const runs = [];
+  let start = 0;
+  for (let i = 1; i <= keys.length; i++) {
+    if (i < keys.length && keys[i] === keys[start]) continue;
+    runs.push([start, i]);
+    start = i;
+  }
+  for (const [from, to] of runs) {
+    let length = 0;
+    for (let i = from + 1; i < to; i++) length += metres(coords[i - 1], coords[i]);
+    if (length >= 180) continue;
+    const replacement = from > 0 ? keys[from - 1] : (to < keys.length ? keys[to] : null);
+    if (!replacement) continue;
+    for (let i = from; i < to; i++) keys[i] = replacement;
+  }
+}
+
+function slotFor(line, key) {
+  const lines = key.split("|").sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+  const index = lines.indexOf(line);
+  if (index < 0) return 0;
+  return index - (lines.length - 1) / 2;
 }
 
 function fleetOf(vehicle) {
@@ -660,14 +755,14 @@ function setBanner() {
 }
 
 function offsetExpr() {
-  if (!state.spread) return 0;
-    // One slot is about one stroke wide, so a ±0.5 pair meets on the track centre.
+  // One step is about one stroke wide, so shared colours sit against each other.
   return [
     "interpolate", ["linear"], ["zoom"],
-    10, ["*", ["get", "slot"], 2.2],
-    12, ["*", ["get", "slot"], 2.8],
-    14, ["*", ["get", "slot"], 3.6],
-    16, ["*", ["get", "slot"], 4.4],
+    8, ["*", ["get", "slot"], 2.4],
+    10, ["*", ["get", "slot"], 3.4],
+    12, ["*", ["get", "slot"], 4.6],
+    14, ["*", ["get", "slot"], 6],
+    16, ["*", ["get", "slot"], 7.5],
   ];
 }
 
