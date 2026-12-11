@@ -21,8 +21,8 @@ const FLEET_GROUPS = {
   metro: "Metro",
   lightrail: "Light rail",
 };
-const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "REG", "M", "L1", "L2", "L3", "L4", "LX", "NLR"];
-const GROUP_ORDER = ["Sydney Trains", "Intercity", "Regional", "Metro", "Light rail"];
+const ORDER = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "REG", "M", "FR", "L1", "L2", "L3", "L4", "LX", "NLR"];
+const GROUP_ORDER = ["Sydney Trains", "Intercity", "Regional", "Metro", "Freight", "Light rail"];
 const COLOUR_KEY = "sydney-rail-colours";
 const VISIBLE_KEY = "sydney-rail-visible";
 const PREFS_KEY = "sydney-rail-prefs";
@@ -371,7 +371,7 @@ function collapseColours(features) {
 
 // Colours that share a corridor sit side by side. A line on its own stays
 // on the track. Light rail keeps its own alignment.
-const SEAT_GROUPS = new Set(["Sydney Trains", "Intercity", "Regional", "Metro"]);
+const SEAT_GROUPS = new Set(["Sydney Trains", "Intercity", "Regional", "Metro", "Freight"]);
 const SHARE_NEAR = 70;
 
 function seatLines(features) {
@@ -619,9 +619,14 @@ function restoreVisible() {
       state.lines.add("REG");
       saveVisible();
     }
+    if (!localStorage.getItem("sydney-rail-fr") && catalog.some((line) => line.code === "FR")) {
+      state.lines.add("FR");
+      saveVisible();
+    }
   }
   if (catalog.some((line) => line.code === "L4")) localStorage.setItem("sydney-rail-l4", "1");
   if (catalog.some((line) => line.code === "REG")) localStorage.setItem("sydney-rail-reg", "1");
+  if (catalog.some((line) => line.code === "FR")) localStorage.setItem("sydney-rail-fr", "1");
 }
 
 function saveVisible() {
@@ -1166,8 +1171,18 @@ function firstLabelId() {
   return label ? label.id : undefined;
 }
 
+function hideBasemapRail() {
+  // The basemap draws every railway in black. Our lines replace that, including
+  // the freight corridors, so the old black stroke does not sit beside them.
+  for (const layer of map.getStyle().layers || []) {
+    if (layer.type !== "line" || !/rail/.test(layer.id)) continue;
+    map.setLayoutProperty(layer.id, "visibility", "none");
+  }
+}
+
 function addLayers() {
   if (map.getSource("lines")) return;
+  hideBasemapRail();
   const before = firstLabelId();
   map.addSource("lines", {
     type: "geojson",
@@ -1183,6 +1198,7 @@ function addLayers() {
       ["==", ["get", "line"], "T7"], 4,
       ["==", ["get", "line"], "T1"], 3,
       ["==", ["get", "group"], "Intercity"], 1,
+      ["==", ["get", "line"], "FR"], 0,
       2,
     ],
   };

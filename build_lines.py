@@ -36,6 +36,7 @@ CATALOG = {
     "HUN": ("Hunter", "Intercity", 0),
     "REG": ("Regional", "Regional", 0),
     "M": ("Metro North West & Bankstown", "Metro", 0),
+    "FR": ("Freight", "Freight", 0),
     "L1": ("Dulwich Hill", "Light rail", 0),
     "L2": ("Randwick", "Light rail", -1),
     "L3": ("Kingsford", "Light rail", 1),
@@ -93,6 +94,7 @@ SYDNEY_COLOUR = {
     "T8": "#00964C",
     "T9": "#D21F2F",
     "M": "#00959B",
+    "FR": "#3A3F46",
 }
 
 
@@ -531,6 +533,33 @@ def sydney_file():
     return dest
 
 
+FREIGHT = ROOT / "data" / "freight.geojson"
+
+
+def from_freight():
+    """Dedicated freight corridors. The file is committed so a rebuild keeps them."""
+    if not FREIGHT.is_file():
+        return []
+    data = json.loads(FREIGHT.read_text(encoding="utf-8"))
+    out = []
+    for item in data.get("features") or []:
+        geom = item.get("geometry") or {}
+        if geom.get("type") != "LineString" or len(geom.get("coordinates") or []) < 2:
+            continue
+        props = item.get("properties") or {}
+        out.append(
+            feature(
+                geom,
+                "FR",
+                props.get("route_id") or "FR",
+                props.get("variant") or "Freight",
+                SYDNEY_COLOUR["FR"],
+            )
+        )
+    print(f"freight features={len(out)}")
+    return out
+
+
 def main():
     features = from_sydney(sydney_file())
     print("downloading full intercity, metro, and light rail routes...")
@@ -550,6 +579,7 @@ def main():
     except Exception as exc:  # noqa: BLE001 - keep the suburban map if the regional shapes fail
         print(f"Regional routes unavailable ({exc}).")
     features = polish(features)
+    features.extend(from_freight())
     # Stable draw order: smaller slots underneath, then line code.
     features.sort(key=lambda f: (f["properties"]["slot"], f["properties"]["line"], f["properties"]["route_id"]))
     collection = {
