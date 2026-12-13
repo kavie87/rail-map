@@ -10,20 +10,24 @@ Route shapes and colours are © Transport for NSW, CC BY 4.0. Map tiles are © O
 
 1. Create a free application at https://opendata.transport.nsw.gov.au/
 2. Copy the API key.
-3. Set `TFNSW_API_KEY` in `.env` or in the Compose environment. The map page has no key field.
+3. Put it in the config folder on the server, in a file named `.env`. The map page has no key field.
 
-## Run with Docker
-
-From this folder, put the key in a file named `.env`:
+On the host that file is `/docker/rail-config/.env`:
 
 ```text
 TFNSW_API_KEY=your-token-here
 ```
 
-Then:
+Create the folder first if it is not there. The key is not written into the image and it is not in this repository.
+
+Pulling a new image replaces the program only. It does not replace `/docker/rail-config`. Leave the key out of the Portainer stack environment. Portainer clears stack environment variables when the stack is updated, and that was wiping the key. An empty stack variable does not erase the file.
+
+If the stack environment still has a key the first time this version starts, the server copies it into `/docker/rail-config/.env` and keeps that copy. Later updates can clear the stack variable and the file stays.
+
+## Run with Docker
 
 ```bash
-docker compose up --build -d
+docker compose up -d
 ```
 
 Open http://127.0.0.1:8787
@@ -34,26 +38,21 @@ Open http://127.0.0.1:8787
 services:
   rail-map:
     image: ghcr.io/kavie87/rail-map:latest
-    build: .
+    container_name: Rail-Map
     ports:
       - "8787:8787"
     environment:
-      TFNSW_API_KEY: ${TFNSW_API_KEY:-}
-      TFNSW_LOCK_KEY: ${TFNSW_LOCK_KEY:-}
       CONFIG_PATH: /app/config/config.json
     volumes:
-      - rail-config:/app/config
+      - /docker/rail-config:/app/config
     restart: unless-stopped
-
-volumes:
-  rail-config:
 ```
 
-The first start downloads the timetables and builds a local index. That takes about a minute. The key stays in the `rail-config` volume, or in `.env`, and is not written into the image.
+The first start downloads the timetables and builds a local index. That takes about a minute.
 
 The map page cannot show, add, or remove the key. Visitors only see the trains.
 
-In Portainer, add a stack with the web editor, paste that compose file, and set `TFNSW_API_KEY` in the stack environment. If the image is private to the registry, use **Build** from this repository instead of pulling it.
+In Portainer, add a stack with the web editor and paste that compose file. Put the key in `/docker/rail-config/.env`, not in the stack environment. If the image is private to the registry, use **Build** from this repository instead of pulling it.
 
 ## Run without Docker
 

@@ -1,16 +1,14 @@
 services:
   rail-map:
     image: ghcr.io/kavie87/rail-map:latest
-    build: .
+    container_name: Rail-Map
     ports:
       - "8787:8787"
     environment:
-      TFNSW_API_KEY: ${TFNSW_API_KEY:-}
-      TFNSW_LOCK_KEY: ${TFNSW_LOCK_KEY:-}
       CONFIG_PATH: /app/config/config.json
     volumes:
-      - rail-config:/app/config
+      # Host folder, outside the image and outside the git checkout.
+      # Image updates and stack updates do not replace this directory.
+      # The API key belongs in /docker/rail-config/.env on the host.
+      - /docker/rail-config:/app/config
     restart: unless-stopped
-
-volumes:
-  rail-config:

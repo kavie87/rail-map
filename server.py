@@ -219,34 +219,101 @@ def read_config():
         return {}
 
 
-def effective_key():
-    env_key = os.environ.get("TFNSW_API_KEY", "").strip()
-    if env_key:
-        return env_key
+def key_is_real(value):
+    value = (value or "").strip()
+    return len(value) >= 16 and not value.startswith("$")
+
+
+def env_file_path():
+    return CONFIG_PATH.parent / ".env"
+
+
+def read_env_key():
+    path = env_file_path()
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() != "TFNSW_API_KEY":
+            continue
+        value = value.strip().strip('"').strip("'")
+        if key_is_real(value):
+            return value
+    return ""
+
+
+def read_config_key():
     return str(read_config().get("tfnswApiKey") or "").strip()
 
 
-def remember_key():
-    """Copy a stack environment key into the config volume.
+def effective_key():
+    """Environment, then the config-folder .env, then config.json.
 
-    Portainer drops TFNSW_API_KEY when the stack is updated. The volume
-    keeps the copy, and an empty environment variable does not erase it.
+    An empty stack variable is ignored. Portainer clears that variable
+    when a stack is updated, and it must not hide the saved key.
     """
     env_key = os.environ.get("TFNSW_API_KEY", "").strip()
-    if len(env_key) < 16 or env_key.startswith("$"):
-        return
+    if key_is_real(env_key):
+        return env_key
+    file_key = read_env_key()
+    if key_is_real(file_key):
+        return file_key
+    config_key = read_config_key()
+    if key_is_real(config_key):
+        return config_key
+    return ""
+
+
+def write_env_key(key):
+    path = env_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(f"TFNSW_API_KEY={key}\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def write_config_key(key):
     config = read_config()
-    if config.get("tfnswApiKey") == env_key:
+    config["tfnswApiKey"] = key
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temporary = CONFIG_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(CONFIG_PATH)
+
+
+def remember_key():
+    """Keep the API key in the config folder, which image updates do not replace.
+
+    A key seen in the environment is copied into that folder. An empty
+    environment variable does not erase either copy.
+    """
+    env_key = os.environ.get("TFNSW_API_KEY", "").strip()
+    file_key = read_env_key()
+    config_key = read_config_key()
+    if key_is_real(env_key):
+        chosen = env_key
+    elif key_is_real(file_key):
+        chosen = file_key
+    elif key_is_real(config_key):
+        chosen = config_key
+    else:
         return
-    config["tfnswApiKey"] = env_key
     try:
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temporary = CONFIG_PATH.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(CONFIG_PATH)
+        if file_key != chosen:
+            write_env_key(chosen)
+        if config_key != chosen:
+            write_config_key(chosen)
     except OSError:
+        print("Could not write the TfNSW key into the config folder.")
         return
-    print("Saved the TfNSW key into the config volume.")
+    print("TfNSW key is stored in the config folder.")
 
 
 def load_stops():
