@@ -216,9 +216,8 @@ function displayLines(features) {
     if (props.line === "T7") {
       const variant = `${props.variant || ""} ${props.route_id || ""}`;
       if (/Blacktown/i.test(variant)) continue;
-      // The shuttle runs from Lidcombe station up to Olympic Park. The other
-      // end of the source shape joins the main line further east, and the
-      // balloon loop past the station is not drawn.
+      // The shuttle runs from Lidcombe through Olympic Park station. The balloon
+      // loop past the eastern end of the platforms is not drawn.
       parts = [[
         [151.04602, -33.86414], [151.04642, -33.86424], [151.04697, -33.86433],
         [151.04718, -33.86435], [151.04834, -33.86438], [151.04948, -33.86443],
@@ -237,7 +236,8 @@ function displayLines(features) {
         [151.06778, -33.8493], [151.06737, -33.84879], [151.06724, -33.84821],
         [151.06726, -33.84782], [151.06733, -33.84751], [151.06763, -33.84718],
         [151.06804, -33.84697], [151.0683, -33.84688], [151.06869, -33.84685],
-        [151.0694, -33.8466],
+        [151.0694, -33.8466], [151.07074, -33.84599], [151.0712, -33.84592],
+        [151.07163, -33.84593], [151.07206, -33.846],
       ]];
       slot = 0;
     }
