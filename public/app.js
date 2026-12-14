@@ -862,7 +862,7 @@ function setStatus() {
     button.classList.add("bad");
     return;
   }
-  button.textContent = `Live · ${state.vehicles.length}`;
+  button.textContent = `Live Â· ${state.vehicles.length}`;
   button.classList.add("live");
 }
 
@@ -870,9 +870,40 @@ function setBanner() {
   const banner = $("banner");
   const parts = [];
   if (state.message && state.hasKey && !state.vehicles.length) parts.push(state.message);
-  if (state.feedErrors.length) parts.push(state.feedErrors.join(" · "));
+  if (state.feedErrors.length) parts.push(state.feedErrors.join(" Â· "));
   banner.hidden = parts.length === 0;
   banner.textContent = parts.join(" ");
+}
+
+function spreadTownHallTunnels(feature) {
+  const p = feature.properties;
+  // Separate the rendered tunnel bands from each other and from the George
+  // Street tram rails. The surveyed alignment remains in the source file.
+  const shift = {T2: -10, T8: -10, T1: -5, T9: -5, T4: 6}[p.line];
+  const points = feature.geometry.coordinates;
+  const south = -33.878, north = -33.868;
+  const nearTownHall = ([lon, lat]) => lon >= 151.204 && lon <= 151.211 && lat >= south && lat <= north;
+  if (!shift || p.rail_tunnel !== "yes" || feature.geometry.type !== "LineString" ||
+      !points.some(nearTownHall)) return feature;
+
+  const displaced = [];
+  const move = ([lon, lat]) => {
+    if (!nearTownHall([lon, lat])) return [lon, lat];
+    const progress = Math.min(1, (lat - south) / 0.0025, (north - lat) / 0.0025);
+    return [lon + shift * (1 - Math.cos(Math.PI * progress)) / (2 * 92500), lat];
+  };
+  displaced.push(move(points[0]));
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i - 1];
+    const [lon, lat] = points[i];
+    const touchesBand = Math.max(y, lat) >= south && Math.min(y, lat) <= north;
+    const count = touchesBand ? Math.max(1, Math.ceil(Math.hypot((lon - x) * 92500, (lat - y) * 110900) / 12)) : 1;
+    for (let j = 1; j <= count; j++) {
+      const t = j / count;
+      displaced.push(move([x + t * (lon - x), y + t * (lat - y)]));
+    }
+  }
+  return {...feature, geometry: {...feature.geometry, coordinates: displaced}};
 }
 
 function offsetExpr() {
@@ -1089,7 +1120,7 @@ function onLightMap() {
 }
 
 function clock(unix) {
-  if (!unix) return "—";
+  if (!unix) return "â€”";
   return new Date(unix * 1000).toLocaleTimeString("en-AU", {
     hour: "2-digit",
     minute: "2-digit",
@@ -1099,7 +1130,7 @@ function clock(unix) {
 }
 
 function seenAt(unix) {
-  if (!unix) return "—";
+  if (!unix) return "â€”";
   return new Date(unix * 1000).toLocaleString("en-AU", {
     hour: "2-digit",
     minute: "2-digit",
@@ -1121,20 +1152,20 @@ function delayLabel(seconds) {
 
 function fillFacts(vehicle) {
   $("fact-head").textContent = tripTitle(vehicle);
-  $("fact-run").textContent = vehicle.run || "—";
+  $("fact-run").textContent = vehicle.run || "â€”";
   $("fact-run").style.color = popColour(colourFor(vehicle.line, vehicle.color));
-  $("fact-train").textContent = vehicle.train || "—";
+  $("fact-train").textContent = vehicle.train || "â€”";
   const consist = vehicle.consist || "";
   $("fact-consist").textContent = consist.includes(".")
-    ? consist.split(".").join(" · ")
-    : (consist || "—");
-  $("fact-cars").textContent = vehicle.cars ? `${vehicle.cars} cars` : "—";
+    ? consist.split(".").join(" Â· ")
+    : (consist || "â€”");
+  $("fact-cars").textContent = vehicle.cars ? `${vehicle.cars} cars` : "â€”";
   const route = vehicle.line
-    ? [vehicle.line, vehicle.routeId].filter(Boolean).join(" · ")
-    : (vehicle.name || vehicle.routeId || "—");
+    ? [vehicle.line, vehicle.routeId].filter(Boolean).join(" Â· ")
+    : (vehicle.name || vehicle.routeId || "â€”");
   $("fact-route").textContent = route;
   $("fact-position").textContent = `${Number(vehicle.lat).toFixed(5)}, ${Number(vehicle.lon).toFixed(5)}`;
-  const bearing = vehicle.bearing == null ? "—" : `${Math.round(vehicle.bearing)}°`;
+  const bearing = vehicle.bearing == null ? "â€”" : `${Math.round(vehicle.bearing)}Â°`;
   const speed = vehicle.speed == null ? "" : `${vehicle.speed} km/h`;
   $("fact-move").textContent = speed ? `${bearing} / ${speed}` : bearing;
   $("fact-seen").textContent = seenAt(vehicle.timestamp);
@@ -1197,11 +1228,11 @@ function renderTimetable(stops, indexing) {
 async function loadTimetable(vehicle) {
   const list = $("timetable");
   if (!vehicle.tripId) {
-    $("fact-near").textContent = "—";
+    $("fact-near").textContent = "â€”";
     list.innerHTML = `<li class="muted">No timetable for this working.</li>`;
     return;
   }
-  list.innerHTML = `<li class="muted">Loading timetable…</li>`;
+  list.innerHTML = `<li class="muted">Loading timetableâ€¦</li>`;
   try {
     const params = new URLSearchParams({
       trip: vehicle.tripId,
@@ -1211,7 +1242,7 @@ async function loadTimetable(vehicle) {
     const response = await fetch(`/api/trip?${params}`, { cache: "no-store" });
     const payload = await response.json();
     if (state.selectedId !== vehicle.id) return;
-    $("fact-near").textContent = payload.near || "—";
+    $("fact-near").textContent = payload.near || "â€”";
     renderTimetable(payload.stops || [], payload.indexing);
   } catch {
     if (state.selectedId !== vehicle.id) return;
@@ -1221,7 +1252,7 @@ async function loadTimetable(vehicle) {
 
 function showDetail(vehicle) {
   $("detail").hidden = false;
-  $("fact-near").textContent = "—";
+  $("fact-near").textContent = "â€”";
   fillFacts(vehicle);
   loadTimetable(vehicle);
   if (mapReady) map.resize();
@@ -1559,7 +1590,7 @@ function bindMapEvents() {
     const props = lines[0].properties;
     const diag = new URLSearchParams(location.search).has("diag");
     const detail = diag
-      ? `<div class="muted">Corridor ${esc(props.corridor)} · lane ${esc(props.lane)} of ${esc(props.lanes)} · ${esc(props.match || "")}</div>
+      ? `<div class="muted">Corridor ${esc(props.corridor)} Â· lane ${esc(props.lane)} of ${esc(props.lanes)} Â· ${esc(props.match || "")}</div>
          <div class="muted">${esc(props.routes || "")}</div>`
       : "";
     popup.setLngLat(event.lngLat).setHTML(
@@ -1826,7 +1857,7 @@ async function main() {
     if (!corridorResponse.ok) continue;
     const corridors = await corridorResponse.json();
     if (corridors.features?.length) {
-      lineFeatures = corridors.features;
+      lineFeatures = corridors.features.map(spreadTownHallTunnels);
       break;
     }
   }

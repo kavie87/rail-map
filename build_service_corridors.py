@@ -4,6 +4,7 @@ import json
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from itertools import combinations
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,13 +134,19 @@ def align(paths):
     return remapped
 
 
-def trace_paths(edges):
+def trace_paths(edges, through=None):
     """Orient each maximal unbranched chain, including closed paths."""
     neighbours = defaultdict(set)
     for a, b in edges:
         neighbours[a].add(b)
         neighbours[b].add(a)
     remaining = set(edges)
+    through = through or {}
+
+    def continuation(previous, node):
+        if len(neighbours[node]) == 2:
+            return next(point for point in neighbours[node] if point != previous)
+        return through.get((previous, node))
 
     def walk(start, next_point):
         points = [start]
@@ -147,15 +154,15 @@ def trace_paths(edges):
         while True:
             remaining.remove(tuple(sorted((points[-1], node))))
             points.append(node)
-            if len(neighbours[node]) != 2 or node == start:
+            next_node = continuation(points[-2], node)
+            if next_node is None or tuple(sorted((node, next_node))) not in remaining:
                 return points
-            node = next(point for point in neighbours[node] if point != points[-2])
+            node = next_node
 
     for start in sorted(neighbours):
-        if len(neighbours[start]) != 2:
-            for end in sorted(neighbours[start]):
-                if tuple(sorted((start, end))) in remaining:
-                    yield walk(start, end)
+        for end in sorted(neighbours[start]):
+            if continuation(end, start) is None and tuple(sorted((start, end))) in remaining:
+                yield walk(start, end)
     while remaining:
         yield walk(*min(remaining))
 
@@ -239,8 +246,34 @@ def color_key(code):
     return (ORDER.index(code) if code in ORDER else len(ORDER), code)
 
 
+def granville_continuations(graph):
+    """Keep the continuing same-route lanes through the reviewed Granville junction."""
+    incident = defaultdict(dict)
+    for (a, b), profiles in graph.items():
+        routes = {service.route_id for services in profiles.values() for service in services
+                  if service.route_id}
+        for node, other in ((a, b), (b, a)):
+            if 151.004 <= node[0] <= 151.017 and -33.837 <= node[1] <= -33.824:
+                incident[node][other] = routes
+    through = {}
+    for node, roads in incident.items():
+        if len(roads) < 3:
+            continue
+        options = []
+        for a, b in combinations(sorted(roads), 2):
+            shared = roads[a] & roads[b]
+            turn = heading_delta(bearing(a, node), bearing(node, b))
+            if shared and turn <= 27:
+                options.append((-len(shared), turn, a, b))
+        for _, _, a, b in sorted(options):
+            if (a, node) not in through and (b, node) not in through:
+                through[a, node] = b
+                through[b, node] = a
+    return through
+
+
 def emit(graph, loop):
-    for path in trace_paths(graph):
+    for path in trace_paths(graph, {} if loop else granville_continuations(graph)):
         path = canonical(path)
         edges = [graph[tuple(sorted((a, b)))] for a, b in zip(path, path[1:])]
         codes = {service.code for edge in edges for services in edge.values() for service in services}
@@ -315,16 +348,68 @@ def apply_formation(variants, ways, rule):
     variants[rule["source"]]["ways"] = source[:start] + chosen + source[end + 1:]
 
 
+def endpoint_coordinate(way, node):
+    props = way["properties"]
+    points = way["geometry"]["coordinates"]
+    if props["from"] == node:
+        return points[0]
+    if props["to"] == node:
+        return points[-1]
+    raise ValueError(f"Node {node} is not an endpoint of way {props['id']}")
+
+
+def apply_terminal_splice(variants, ways, rule):
+    """Place two reviewed running roads on one visual alignment at a named join."""
+    variant = variants[rule["source"]]
+    boundary = variant["ways"].index(rule["keep_through"]) + 1
+    prefix = variant["ways"][:boundary]
+    if "replacement" in rule:
+        suffix = rule["replacement"]
+    else:
+        reference = variants[rule["alignment"]]["ways"]
+        start = reference.index(rule["alignment_from"])
+        end = reference.index(rule["alignment_through"])
+        suffix = reference[start:end + 1]
+        if "resume_after" not in rule:
+            suffix = suffix[::-1]
+    resume = []
+    if "resume_after" in rule:
+        anchor = rule["resume_after"]
+        if suffix[-1] != anchor:
+            raise ValueError(f"Unexpected surveyed rejoin: {rule['name']}")
+        resume = variant["ways"][variant["ways"].index(anchor, boundary) + 1:]
+    source = ways[prefix[-1]]
+    target = ways[suffix[0]]
+    before = endpoint_coordinate(source, rule["source_node"])
+    after = endpoint_coordinate(target, rule["replacement_node"])
+    source_points = source["geometry"]["coordinates"]
+    target_points = target["geometry"]["coordinates"]
+    arrival = source_points[1] if source["properties"]["from"] == rule["source_node"] else source_points[-2]
+    departure = target_points[1] if target["properties"]["from"] == rule["replacement_node"] else target_points[-2]
+    turn = heading_delta(bearing(arrival, before), bearing(after, departure))
+    if (turn > 35 or not connected_ways(prefix[-2:], ways) or not connected_ways(suffix + resume, ways)
+            or metres(before, after) > rule["max_metres"]
+            or way_profile(ways[variant["ways"][boundary]]["properties"]) != way_profile(target["properties"])):
+        raise ValueError(f"Invalid surveyed splice: {rule['name']}")
+    # Adjust the approach endpoint in this display variant only. The common
+    # track and the original OSM and live routing inputs keep their vertices.
+    variant["ways"] = prefix + suffix + resume
+    variant["visual_endpoint"] = (prefix[-1], rule["source_node"], after)
+
+
 def relation_features(lines, rail, relations, formations=()):
     by_id = {way["properties"]["id"]: way for way in rail}
     catalog = {feature["properties"]["line"]: feature["properties"] for feature in lines}
     relations = {code: [dict(variant) for variant in variants] for code, variants in relations.items()}
     variants = {variant["route_id"]: variant for paths in relations.values() for variant in paths}
-    direct = {rule[key] for rule in formations for key in ("source", "alignment")}
+    direct = {rule[key] for rule in formations for key in ("source", "alignment") if key in rule}
     direct_codes = {code for code, paths in relations.items()
                     if any(variant["route_id"] in direct for variant in paths)}
     for rule in formations:
-        apply_formation(variants, by_id, rule)
+        if "keep_through" in rule:
+            apply_terminal_splice(variants, by_id, rule)
+        else:
+            apply_formation(variants, by_id, rule)
     result = {}
     for code, variants in sorted(relations.items()):
         missing = {way_id for variant in variants for way_id in variant["ways"]} - by_id.keys()
@@ -351,7 +436,14 @@ def relation_features(lines, rail, relations, formations=()):
                     profile = profile_dict(way_profile(way["properties"]))
                     if code == "T7":
                         profile["loop"] = 1
-                    features.append({**way, "properties": {**props, **profile}})
+                    endpoint = variant.get("visual_endpoint")
+                    geometry = way["geometry"]
+                    if endpoint and endpoint[0] == way_id:
+                        points = list(geometry["coordinates"])
+                        index = 0 if way["properties"]["from"] == endpoint[1] else -1
+                        points[index] = endpoint[2]
+                        geometry = {**geometry, "coordinates": points}
+                    features.append({**way, "geometry": geometry, "properties": {**props, **profile}})
         result[code] = features
     return result
 

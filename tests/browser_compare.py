@@ -5,6 +5,9 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 LOCATIONS = {
+    "campbelltown": (150.81355, -34.0643), "granville-harris-park": (151.0099, -33.8314),
+    "homebush-west": (151.059, -33.862), "church-street": (151.0052, -33.81765),
+    "town-hall": (151.207, -33.873),
     "arncliffe": (151.1478, -33.9362), "wolli-creek": (151.1524, -33.9305),
     "hurstville": (151.1015, -33.9678), "airport": (151.1662, -33.9341),
     "richmond": (150.75321, -33.59911), "clarendon": (150.7914, -33.6098),
@@ -16,6 +19,10 @@ LOCATIONS = {
     "sydenham": (151.1658, -33.915), "cronulla": (151.15154, -34.05625),
     "metro-epping": (151.081, -33.772), "light-rail-randwick": (151.2407, -33.9176),
 }
+
+HIGH_ZOOM = {"cronulla", "campbelltown", "macarthur", "granville-harris-park",
+             "homebush-west", "church-street", "town-hall", "olympic-park"}
+
 
 async def verify_shared_filter(page):
     await page.evaluate("auditMap.jumpTo({center: [151.1478, -33.9362], zoom: 16})")
@@ -55,6 +62,10 @@ async def run(phase, destination, url, baseline, sites):
             await route.fulfill(body=js, content_type="application/javascript")
 
         await page.route("**/app.js?*", instrument)
+        if phase == "before" and baseline != "c38e1466fd3ba757ff5cbb946d64a2bd5c603b6e":
+            data = subprocess.check_output(["git", "show", f"{baseline}:public/service-corridors.geojson"])
+            await page.route("**/service-corridors.geojson", lambda route: route.fulfill(
+                body=data, content_type="application/geo+json"))
         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         await page.wait_for_function("window.auditMap?.getLayer('lines-color')", timeout=45000)
         print(await page.evaluate("""() => {
@@ -71,7 +82,7 @@ async def run(phase, destination, url, baseline, sites):
         }"""), flush=True)
         for name in sites:
             lon, lat = LOCATIONS[name]
-            zoom_levels = (13, 15, 16) if name == "olympic-park" else (13, 16)
+            zoom_levels = (13, 16, 18) if name in HIGH_ZOOM else (13, 16)
             for zoom in zoom_levels:
                 await page.evaluate("""([lon, lat, zoom]) => {
                     window.auditMap.jumpTo({center: [lon, lat], zoom});

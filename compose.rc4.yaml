@@ -1,0 +1,12 @@
+services:
+  rail-map-rc:
+    image: ghcr.io/kavie87/rail-map:v1.1.0-rc.4
+    container_name: Rail-Map-RC
+    ports:
+      - "8789:8787"
+    environment:
+      TZ: Australia/Sydney
+      CONFIG_PATH: /app/config/config.json
+    volumes:
+      - /docker/rail-config-rc:/app/config
+    restart: unless-stopped

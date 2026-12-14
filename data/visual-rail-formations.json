@@ -5,7 +5,45 @@
     "alignment": "osm-9802353",
     "first_way": 1242188206,
     "first_alignment_way": 704907651,
-    "connector_ways": [1030347830],
+    "connector_ways": [
+      1030347830
+    ],
     "last_way": 1083829370
+  },
+  {
+    "name": "Cronulla shared platform approach",
+    "source": "osm-9802352",
+    "keep_through": 144683541,
+    "replacement": [
+      1079669577,
+      1079669578,
+      49457303
+    ],
+    "source_node": 1582127190,
+    "replacement_node": 1582154071,
+    "max_metres": 6
+  },
+  {
+    "name": "Olympic Park west fork visual stem",
+    "source": "osm-8408241",
+    "keep_through": 146584759,
+    "alignment": "osm-9698736",
+    "alignment_from": 49600840,
+    "alignment_through": 1079885826,
+    "source_node": 630738754,
+    "replacement_node": 630738750,
+    "max_metres": 25
+  },
+  {
+    "name": "Redfern to Strathfield same-colour Northern and Central Coast services",
+    "source": "osm-8014084",
+    "keep_through": 1254278553,
+    "alignment": "osm-9697191",
+    "alignment_from": 1083218091,
+    "alignment_through": 525682927,
+    "resume_after": 525682927,
+    "source_node": 8744217920,
+    "replacement_node": 1576401449,
+    "max_metres": 18
   }
 ]
