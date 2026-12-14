@@ -2,6 +2,7 @@
   "BMT": [
     {
       "route_id": "osm-3780800",
+      "use_surveyed_ways": true,
       "variant": "Central to Bathurst via Strathfield",
       "ways": [
         144058611,
@@ -738,6 +739,7 @@
   "HUN": [
     {
       "route_id": "osm-12409977",
+      "use_surveyed_ways": true,
       "variant": "Newcastle to Scone via Maitland",
       "ways": [
         629458960,
@@ -879,6 +881,7 @@
     },
     {
       "route_id": "osm-12410446",
+      "use_surveyed_ways": true,
       "variant": "Newcastle to Dungog via Maitland",
       "ways": [
         629458960,
@@ -3648,6 +3651,7 @@
   "T6": [
     {
       "route_id": "osm-6440108",
+      "use_surveyed_ways": true,
       "variant": "Lidcombe to Bankstown",
       "ways": [
         49600864,

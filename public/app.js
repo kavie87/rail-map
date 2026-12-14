@@ -906,6 +906,91 @@ function spreadTownHallTunnels(feature) {
   return {...feature, geometry: {...feature.geometry, coordinates: displaced}};
 }
 
+function smoothServiceJoins(features) {
+  const junctions = new Map();
+  const ramps = new Map();
+  const vector = ([x, y], [lon, lat]) =>
+    [(lon - x) * 111320 * Math.cos(y * Math.PI / 180), (lat - y) * 110900];
+  const length = (a, b) => Math.hypot(...vector(a, b));
+  for (const feature of features) {
+    const {properties, geometry} = feature;
+    if (geometry.type !== "LineString" || geometry.coordinates.length < 2 || !Number.isFinite(properties.slot)) continue;
+    const coords = geometry.coordinates;
+    for (const end of [0, 1]) {
+      const index = end ? coords.length - 1 : 0;
+      const origin = coords[index];
+      const adjacent = coords[index + (end ? -1 : 1)];
+      const direction = vector(origin, adjacent);
+      const distance = Math.hypot(...direction);
+      if (!distance) continue;
+      const key = JSON.stringify([properties.color, Boolean(properties.loop), origin]);
+      if (!junctions.has(key)) junctions.set(key, []);
+      junctions.get(key).push({feature, end, direction: direction.map(axis => axis / distance),
+        signedSlot: properties.slot * (end ? -1 : 1)});
+    }
+  }
+  for (const pair of junctions.values()) {
+    if (pair.length !== 2) continue;
+    const [a, b] = pair;
+    if (a.feature === b.feature || a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] > -0.9) continue;
+    const idsA = a.feature.properties.service_ids || [a.feature.properties.line];
+    const idsB = b.feature.properties.service_ids || [b.feature.properties.line];
+    if (!idsA.some(code => idsB.includes(code)) || Math.abs(a.signedSlot + b.signedSlot) < 0.24) continue;
+    const target = (a.signedSlot - b.signedSlot) / 2;
+    for (const [item, signed] of [[a, target], [b, -target]]) {
+      if (!ramps.has(item.feature)) ramps.set(item.feature, []);
+      ramps.get(item.feature)[item.end] = signed * (item.end ? -1 : 1);
+    }
+  }
+  return features.flatMap(feature => {
+    const ramp = ramps.get(feature);
+    if (!ramp) return [feature];
+    const coords = feature.geometry.coordinates;
+    const slot = feature.properties.slot;
+    const distances = [0];
+    for (let i = 1; i < coords.length; i++) distances.push(distances[i - 1] + length(coords[i - 1], coords[i]));
+    const total = distances[distances.length - 1];
+    const transition = Math.min(42, total / 2);
+    if (!transition) return [feature];
+    const breaks = [...distances];
+    for (let i = 1; i <= 12; i++) {
+      if (ramp[0] !== undefined) breaks.push(transition * i / 12);
+      if (ramp[1] !== undefined) breaks.push(total - transition * i / 12);
+    }
+    const cuts = [...new Set(breaks)].sort((a, b) => a - b);
+    let segment = 1;
+    const pieces = [];
+    let points = [coords[0]];
+    let previous;
+    for (let i = 1; i < cuts.length; i++) {
+      const end = cuts[i];
+      const middle = (cuts[i - 1] + end) / 2;
+      const startRamp = ramp[0] !== undefined && middle < transition;
+      const endRamp = ramp[1] !== undefined && total - middle < transition;
+      const distance = startRamp ? middle : total - middle;
+      const phase = Math.min(1, distance / transition);
+      const from = startRamp ? ramp[0] : endRamp ? ramp[1] : slot;
+      const current = Math.round(32 * (from + (slot - from) * (1 - Math.cos(Math.PI * phase)) / 2)) / 32;
+      if (previous !== undefined && current !== previous) {
+        pieces.push({...feature, properties: {...feature.properties, slot: previous},
+          geometry: {...feature.geometry, coordinates: points}});
+        points = [points[points.length - 1]];
+      }
+      while (distances[segment] < end) segment++;
+      const fromCoord = coords[segment - 1];
+      const toCoord = coords[segment];
+      const width = distances[segment] - distances[segment - 1];
+      const t = width ? (end - distances[segment - 1]) / width : 1;
+      points.push(end === distances[segment] ? toCoord :
+        fromCoord.map((value, axis) => value + (toCoord[axis] - value) * t));
+      previous = current;
+    }
+    pieces.push({...feature, properties: {...feature.properties, slot: previous},
+      geometry: {...feature.geometry, coordinates: points}});
+    return pieces;
+  });
+}
+
 function offsetExpr() {
   // Centre-to-centre gap stays just wider than the stroke, at every zoom.
   return [
@@ -1857,7 +1942,7 @@ async function main() {
     if (!corridorResponse.ok) continue;
     const corridors = await corridorResponse.json();
     if (corridors.features?.length) {
-      lineFeatures = corridors.features.map(spreadTownHallTunnels);
+      lineFeatures = smoothServiceJoins(corridors.features.map(spreadTownHallTunnels));
       break;
     }
   }

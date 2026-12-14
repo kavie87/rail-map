@@ -187,37 +187,55 @@ def split_collinear(graph):
     return result
 
 
+def bubble_profile(points, edges, graph):
+    """Describe infrastructure transitions without changing railway grades."""
+    cutovers = []
+    distance = 0
+    services = None
+    for a, b, edge in zip(points, points[1:], edges):
+        profiles = graph[edge]
+        if len(profiles) != 1:
+            return None
+        (profile, members), = profiles.items()
+        if services is not None and members != services:
+            return None
+        services = members
+        if not cutovers or profile != cutovers[-1][0]:
+            cutovers.append((profile, distance))
+        distance += metres(a, b)
+    return cutovers, services
+
+
 def fold_bubbles(graph):
-    """Fold parallel routes between the same two nodes of the assembled graph."""
+    """Fold aligned track alternatives between the same surveyed nodes."""
     by_terminal = defaultdict(list)
     for path in trace_paths(graph):
         points = canonical(path)
         if points[0] == points[-1]:
             continue
         edges = [tuple(sorted(pair)) for pair in zip(points, points[1:])]
-        profiles = {profile for edge in edges for profile in graph[edge]}
-        if len(profiles) != 1:
+        description = bubble_profile(points, edges, graph)
+        if description is None:
             continue
-        profile, = profiles
-        # Membership changes within a branch need an interval mapping. Keep
-        # both tracks when there is no defensible one-to-one mapping yet.
-        services = graph[edges[0]][profile]
-        if any(graph[edge][profile] != services for edge in edges):
-            continue
-        by_terminal[points[0], points[-1], profile].append((points, edges, services))
+        cutovers, services = description
+        signature = tuple(profile for profile, _ in cutovers)
+        by_terminal[points[0], points[-1], signature].append((points, edges, cutovers, services))
     for alternatives in by_terminal.values():
         kept = []
-        for points, edges, services in sorted(alternatives):
-            for reference, reference_edges in kept:
-                if parallels(reference, points):
-                    for edge in reference_edges:
-                        for membership in graph[edge].values():
-                            membership.update(services)
-                    for edge in edges:
-                        del graph[edge]
-                    break
+        for points, edges, cutovers, services in sorted(alternatives):
+            for reference, reference_edges, reference_cuts in kept:
+                if any(abs(x - y) > 18 for (_, x), (_, y) in zip(cutovers, reference_cuts)):
+                    continue
+                if not parallels(reference, points):
+                    continue
+                for edge in reference_edges:
+                    for membership in graph[edge].values():
+                        membership.update(services)
+                for edge in edges:
+                    del graph[edge]
+                break
             else:
-                kept.append((points, edges))
+                kept.append((points, edges, cutovers))
     return graph
 
 

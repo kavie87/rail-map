@@ -5,6 +5,9 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 LOCATIONS = {
+    "flemington": (151.0695, -33.8641), "strathfield": (151.0935, -33.8717),
+    "seven-hills": (150.9359, -33.7758), "blacktown": (150.9083, -33.7686),
+    "emu-plains": (150.6728, -33.7460), "bathurst": (149.5827, -33.4266),
     "campbelltown": (150.81355, -34.0643), "granville-harris-park": (151.0099, -33.8314),
     "homebush-west": (151.059, -33.862), "church-street": (151.0052, -33.81765),
     "town-hall": (151.207, -33.873),
@@ -20,8 +23,28 @@ LOCATIONS = {
     "metro-epping": (151.081, -33.772), "light-rail-randwick": (151.2407, -33.9176),
 }
 
-HIGH_ZOOM = {"cronulla", "campbelltown", "macarthur", "granville-harris-park",
+HIGH_ZOOM = {"flemington", "strathfield", "blacktown", "cronulla", "campbelltown", "macarthur", "granville-harris-park",
              "homebush-west", "church-street", "town-hall", "olympic-park"}
+
+
+async def verify_slot_ramp(page):
+    result = await page.evaluate("""() => {
+        const end = [151, -34];
+        const make = (points, slot, color = "#F99D1C") => ({
+            properties: {line: "T1", color, slot},
+            geometry: {type: "LineString", coordinates: points}
+        });
+        const a = make([[150.998, -34], end], 0);
+        const b = make([end, [151.002, -34]], 1);
+        const ramps = smoothServiceJoins([a, b]);
+        const joins = ramps.filter(f => f.geometry.coordinates[0] === end ||
+            f.geometry.coordinates[f.geometry.coordinates.length - 1] === end);
+        const crossing = make([end, [151, -33.998]], 1);
+        return [joins.map(f => f.properties.slot), smoothServiceJoins([a, crossing]).length];
+    }""")
+    if result != [[0.5, 0.5], 2]:
+        raise AssertionError(f"Unexpected lane transition: {result}")
+    print("Verified a shared endpoint uses the same lane slot on both sides.", flush=True)
 
 
 async def verify_shared_filter(page):
@@ -98,6 +121,7 @@ async def run(phase, destination, url, baseline, sites):
                 await page.screenshot(path=str(destination / f"{name}-z{zoom}.png"))
                 print(name, zoom, result, flush=True)
         if phase == "after":
+            await verify_slot_ramp(page)
             await verify_shared_filter(page)
         print("Browser warnings:", *sorted(warnings), sep="\n", flush=True)
         await browser.close()
