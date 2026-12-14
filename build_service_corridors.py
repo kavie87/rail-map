@@ -294,18 +294,26 @@ def emit(graph, loop):
     for path in trace_paths(graph, {} if loop else granville_continuations(graph)):
         path = canonical(path)
         edges = [graph[tuple(sorted((a, b)))] for a, b in zip(path, path[1:])]
-        codes = {service.code for edge in edges for services in edge.values() for service in services}
-        ranks = {}
-        for code in sorted(codes | {"T4", "T9"}, key=color_key):
-            if code in codes or {"T4": "SCO", "T9": "CCN"}.get(code) in codes:
-                ranks.setdefault(colour_of(code), len(ranks))
-        slots = {color: rank - (len(ranks) - 1) / 2 for color, rank in ranks.items()}
-        active = {}
-        for index, edge in enumerate([*edges, {}]):
+        sections = []
+        for edge in edges:
             current = defaultdict(set)
             for profile, services in edge.items():
+                shared_gold = {"T1", "BMT"} <= {service.code for service in services}
                 for service in services:
-                    current[profile, service.color].add(service)
+                    color = colour_of("T1") if shared_gold and service.code == "BMT" else service.color
+                    current[profile, color].add(service)
+            sections.append(current)
+        drawable = {color for section in sections for _, color in section}
+        ranks = {}
+        for code in sorted(ORDER, key=color_key):
+            color = colour_of(code)
+            if color in drawable:
+                ranks.setdefault(color, len(ranks))
+        for color in sorted(drawable - ranks.keys()):
+            ranks[color] = len(ranks)
+        slots = {color: rank - (len(ranks) - 1) / 2 for color, rank in ranks.items()}
+        active = {}
+        for index, current in enumerate([*sections, {}]):
             present = sorted({color for _, color in current}, key=ranks.__getitem__)
             local = {color: order - (len(present) - 1) / 2
                      for order, color in enumerate(present)}
@@ -325,6 +333,8 @@ def emit(graph, loop):
                     "dash": min(service.dash for service in services),
                     **dict(zip(PROFILE_KEYS, profile)),
                 }
+                if {"T1", "BMT"} <= set(ids):
+                    properties["shared_gold"] = True
                 if loop:
                     properties["loop"] = 1
                 yield {"type": "Feature", "properties": properties,

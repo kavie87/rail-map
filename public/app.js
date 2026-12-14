@@ -1027,7 +1027,8 @@ function lineFilter() {
 function serviceColour() {
   const preferred = catalog.filter(({code}) => state.lines.has(code));
   if (!preferred.length) return ["get", "color"];
-  return ["case", ...preferred.flatMap(({code, color}) => [hasService(code), color]), ["get", "color"]];
+  return ["case", ["==", ["get", "shared_gold"], true], "#F99D1C",
+    ...preferred.flatMap(({code, color}) => [hasService(code), color]), ["get", "color"]];
 }
 
 function lineOpacity() {

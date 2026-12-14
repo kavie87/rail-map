@@ -47,6 +47,27 @@ async def verify_slot_ramp(page):
     print("Verified a shared endpoint uses the same lane slot on both sides.", flush=True)
 
 
+async def verify_gold_filter(page):
+    await page.evaluate("auditMap.jumpTo({center: [151.089, -33.86812561], zoom: 17})")
+    await page.wait_for_function("auditMap.loaded() && auditMap.areTilesLoaded()")
+    await page.evaluate("""() => {
+        if (!["T1", "BMT"].every(code => catalog.some(entry => entry.code === code))) {
+            throw new Error("T1 and BMT must keep separate legend entries");
+        }
+    }""")
+    for selected in (["T1"], ["BMT"], ["T1", "BMT"], []):
+        await page.evaluate("selected => { state.lines = new Set(selected); applyMap(); }", selected)
+        await page.wait_for_function("""selected => {
+            const shared = auditMap.queryRenderedFeatures({layers: ["lines-color"]})
+                .filter(feature => feature.properties.shared_gold);
+            return Boolean(shared.length) === Boolean(selected.length);
+        }""", arg=selected, timeout=15000)
+        colour = await page.evaluate("auditMap.getPaintProperty('lines-color', 'line-color')")
+        if selected and colour[2] != "#F99D1C":
+            raise AssertionError(f"Shared gold changed under selection {selected}: {colour}")
+    print("Verified shared gold under T1 and BMT filters and separate legend entries.", flush=True)
+
+
 async def verify_shared_filter(page):
     await page.evaluate("auditMap.jumpTo({center: [151.1478, -33.9362], zoom: 16})")
     await page.wait_for_function("auditMap.loaded() && auditMap.areTilesLoaded()")
@@ -121,6 +142,7 @@ async def run(phase, destination, url, baseline, sites):
                 await page.screenshot(path=str(destination / f"{name}-z{zoom}.png"))
                 print(name, zoom, result, flush=True)
         if phase == "after":
+            await verify_gold_filter(page)
             await verify_slot_ramp(page)
             await verify_shared_filter(page)
         print("Browser warnings:", *sorted(warnings), sep="\n", flush=True)

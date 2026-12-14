@@ -16,10 +16,12 @@ class DisplaySpacingTests(unittest.TestCase):
         for feature in features:
             self.assertIn(feature["properties"]["line"], {"T1", "BMT", "T2", "T3"})
         first = [f["properties"] for f in features if f["geometry"]["coordinates"][0] == a]
-        self.assertEqual({p["color"] for p in first}, {"#F99D1C", "#F6A81B"})
-        self.assertEqual(sorted(p["display_slot"] for p in first), [-0.5, 0.5])
+        self.assertEqual([p["color"] for p in first], ["#F99D1C"])
+        self.assertEqual(set(first[0]["service_ids"]), {"T1", "BMT"})
+        self.assertEqual(set(first[0]["route_ids"]), {"T1", "BMT"})
+        self.assertEqual(sorted(p["display_slot"] for p in first), [0])
         middle = [f["properties"]["display_slot"] for f in features if f["geometry"]["coordinates"][0] == b]
-        self.assertEqual(sorted(middle), [-1.5, -0.5, 0.5, 1.5])
+        self.assertEqual(sorted(middle), [-1, 0, 1])
 
     def test_disjoint_grades_keep_separate_infrastructure(self):
         a, b = (151, -34), (151.002, -34)
@@ -57,13 +59,13 @@ class DisplaySpacingTests(unittest.TestCase):
             self.assertFalse(moves)
 
 
-    def test_homebush_bundle_uses_one_alignment_with_four_distinct_colours(self):
+    def test_homebush_bundle_uses_one_alignment_with_three_display_colours(self):
         import json
         from pathlib import Path
 
         path = Path(__file__).resolve().parents[1] / "public/service-corridors.geojson"
         features = json.loads(path.read_bytes())["features"]
-        expected = {"T1": "#F99D1C", "BMT": "#F6A81B", "T2": "#0098CD", "T3": "#F36F21"}
+        expected = {"T1": "#F99D1C", "T2": "#0098CD", "T3": "#F36F21"}
         for longitude in (151.087, 151.089, 151.091):
             found = []
             for f in features:
@@ -78,4 +80,14 @@ class DisplaySpacingTests(unittest.TestCase):
                             found.append((round(lat, 8), props))
             self.assertEqual(len({lat for lat, _ in found}), 1)
             self.assertEqual({p["line"]: p["color"] for _, p in found}, expected)
-            self.assertEqual(sorted(p["display_slot"] for _, p in found), [-1.5, -0.5, 0.5, 1.5])
+            self.assertEqual(sorted(p["display_slot"] for _, p in found), [-1, 0, 1])
+
+
+    def test_shared_gold_preserves_solo_colours_and_membership(self):
+        a, b, c, d = [(x, -34) for x in (151, 151.001, 151.002, 151.003)]
+        features = build({"features": [line("T1", [a, b, c]), line("BMT", [b, c, d])]})["features"]
+        by_membership = {tuple(f["properties"]["service_ids"]): f["properties"] for f in features}
+        self.assertEqual(by_membership["T1",]["color"], "#F99D1C")
+        self.assertEqual(by_membership["BMT",]["color"], "#F6A81B")
+        self.assertEqual(by_membership["T1", "BMT"]["color"], "#F99D1C")
+        self.assertTrue(by_membership["T1", "BMT"]["shared_gold"])

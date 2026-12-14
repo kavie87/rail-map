@@ -110,7 +110,7 @@ class ServiceOverlayTests(unittest.TestCase):
         edges = [edge for piece in pieces for edge in zip(piece, piece[1:])]
         expected = tuple(map(tuple, [a, b, c, d]))
         self.assertEqual(edges, list(zip(expected, expected[1:])))
-        self.assertEqual({f["properties"]["slot"] for f in result}, {-1, 0, 1})
+        self.assertEqual({f["properties"]["slot"] for f in result}, {-0.5, 0.5})
 
     def test_normal_service_exclusions_do_not_mutate_the_source(self):
         path = [point(0), point(100)]
