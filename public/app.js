@@ -1486,11 +1486,17 @@ function bindMapEvents() {
     const lines = map.queryRenderedFeatures(event.point, { layers: lineLayers });
     if (!lines.length) return;
     const props = lines[0].properties;
+    const diag = new URLSearchParams(location.search).has("diag");
+    const detail = diag
+      ? `<div class="muted">Corridor ${esc(props.corridor)} · lane ${esc(props.lane)} of ${esc(props.lanes)} · ${esc(props.match || "")}</div>
+         <div class="muted">${esc(props.routes || "")}</div>`
+      : "";
     popup.setLngLat(event.lngLat).setHTML(
       `<div class="pop">
         <div class="pop-run" style="color:${esc(props.color)}">${esc(props.line)}</div>
         <div>${esc(props.name)}</div>
         <div class="muted">${esc(props.variant || "")}</div>
+        ${detail}
       </div>`
     ).addTo(map);
   });
@@ -1717,7 +1723,14 @@ async function main() {
     return;
   }
   const collection = await response.json();
-  lineFeatures = displayLines(collection.features || []);
+  const corridorResponse = await fetch("/corridors.geojson?v=53");
+  if (corridorResponse.ok) {
+    const corridors = await corridorResponse.json();
+    if (corridors.features && corridors.features.length > 20) {
+      lineFeatures = corridors.features;
+    }
+  }
+  if (!lineFeatures.length) lineFeatures = displayLines(collection.features || []);
   catalog = buildCatalog(lineFeatures);
   restoreVisible();
   renderLines();
