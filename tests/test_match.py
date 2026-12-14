@@ -1,6 +1,6 @@
 import unittest
 
-from match_rail import WayGrid, match_line
+from match_rail import WayGrid, match_line, shares_node
 
 
 def way(way_id, coords, start, end, **tags):
@@ -81,6 +81,11 @@ class MatchTests(unittest.TestCase):
         self.assertIn(2, ids)
         self.assertIn(3, ids)
         self.assertTrue(all(abs(point[0] - 151.0) < 0.00008 for point in matched))
+
+    def test_missing_node_ids_are_not_a_connection(self):
+        self.assertFalse(shares_node({}, {}))
+        self.assertFalse(shares_node({"from": None, "to": None}, {"from": None, "to": None}))
+        self.assertTrue(shares_node({"from": 5, "to": 6}, {"from": 6, "to": 7}))
 
     def test_metro_does_not_use_a_heavy_rail_track(self):
         rail = way(1, column(151.0, -33.90, -33.80), 1, 2, railway="rail")

@@ -129,10 +129,10 @@ button, input, select { font: inherit; color: inherit; }
 
 .mark { display: grid; gap: 3px; width: 22px; flex: none; }
 .mark i { display: block; height: 3px; border-radius: 2px; }
-.mark i:nth-child(1) { background: #f99d1c; }
-.mark i:nth-child(2) { background: #0098cd; }
-.mark i:nth-child(3) { background: #005aa3; }
-.mark i:nth-child(4) { background: #00954c; }
+.mark i:nth-child(1) { background: #F99D1C; }
+.mark i:nth-child(2) { background: #0098CD; }
+.mark i:nth-child(3) { background: #005BA5; }
+.mark i:nth-child(4) { background: #00964C; }
 
 h1, h2 { margin: 0; font-weight: 650; letter-spacing: 0; }
 h1 { font-size: 16px; }

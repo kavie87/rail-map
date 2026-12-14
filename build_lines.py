@@ -45,23 +45,11 @@ CATALOG = {
     "LX": ("Special events", "Light rail", 2),
 }
 
+from colours import COLOURS
+
 EXTRA_CODES = ("BMT", "CCN", "SCO", "SHL", "HUN", "M", "L1", "L2", "L3", "L4", "NLR", "LX")
-# Colours sampled from the Intercity Trains Network poster, not the suburban line colours.
-OFFICIAL_COLOUR = {
-    "BMT": "#F6A81B",
-    "CCN": "#D21F2F",
-    "SCO": "#0083BF",
-    "SHL": "#4F9F45",
-    "HUN": "#833135",
-    "REG": "#312E81",
-    "M": "#00959B",
-    "L1": "#BE1622",
-    "L2": "#DD1E25",
-    "L3": "#781140",
-    "L4": "#BB2043",
-    "NLR": "#EE343F",
-    "LX": "#EE343F",
-}
+OFFICIAL_COLOUR = COLOURS
+SYDNEY_COLOUR = COLOURS
 ARCGIS = (
     "https://portal.data.nsw.gov.au/arcgis/rest/services/"
     "Hosted/TfNSW_GTFS_Routes_Public/FeatureServer/0/query"
@@ -81,21 +69,6 @@ def round_coords(coords, places=5):
     if isinstance(coords[0], (int, float)):
         return [round(float(coords[0]), places), round(float(coords[1]), places)]
     return [round_coords(c, places) for c in coords]
-
-
-# Colours sampled from the Sydney rail network map.
-SYDNEY_COLOUR = {
-    "T1": "#F99D1C",
-    "T2": "#0098CD",
-    "T3": "#F26521",
-    "T4": "#005BA4",
-    "T5": "#C42490",
-    "T7": "#6F818E",
-    "T8": "#00964C",
-    "T9": "#D21F2F",
-    "M": "#00959B",
-    "FR": "#3A3F46",
-}
 
 
 def feature(geom, code, route_id, variant, color):

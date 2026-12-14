@@ -1,0 +1,29 @@
+{
+  "source": "Transport for NSW Sydney Trains and Intercity network maps and current route pages. Station-to-station membership below is the normal passenger overlay. It was not derived from generated GeoJSON. Exceptional workings, empty moves and historical routes are not part of this overlay.",
+  "noted": "2026-12-14",
+  "bankstown": "Sydney Metro operates the opened Sydenham–Bankstown railway. T3 does not use that line. T6 is the Lidcombe–Bankstown shuttle via Regents Park and Birrong. Unopened metro extensions are not drawn as services.",
+  "consolidation": "T4 and SCO share #005BA5 and one lane. T9 and CCN share #D21F2F and one lane. Both identities stay on the feature. SHL #4F9F45 is not consolidated into T8.",
+  "excluded_variants": "T2 Campbelltown, Bankstown and Regents Park workings, T3 Bankstown workings, T5 Campbelltown workings, and T8 Leppington workings are not part of the normal overlay. Live trains can still use their actual route.",
+  "corridors": [
+    {"id": "blacktown-richmond", "routes": ["T1", "T5"], "absent": ["T2", "T9"]},
+    {"id": "blacktown-emu-plains", "routes": ["T1", "BMT"], "absent": ["T5"]},
+    {"id": "parramatta-granville", "routes": ["T1", "T2", "T5"], "absent": ["T8"]},
+    {"id": "granville-lidcombe", "routes": ["T1", "T2"], "absent": ["T8"]},
+    {"id": "lidcombe-regents-park-liverpool", "routes": ["T3"], "absent": ["T8"]},
+    {"id": "lidcombe-bankstown", "routes": ["T6"], "absent": ["T3", "M"]},
+    {"id": "glenfield-leppington", "routes": ["T2", "T5"], "absent": ["T8"]},
+    {"id": "glenfield-macarthur", "routes": ["T8"], "absent": ["T2", "T5"]},
+    {"id": "harbour-bridge", "routes": ["T1", "T9"], "absent": ["T2", "T4"]},
+    {"id": "sutherland-cronulla", "routes": ["T4"], "absent": ["T8"]},
+    {"id": "sutherland-waterfall", "routes": ["T4", "SCO"], "absent": ["T8"]},
+    {"id": "airport-east-hills", "routes": ["T8"], "absent": ["T4"]},
+    {"id": "olympic-park-loop", "routes": ["T7"], "absent": ["T1"]}
+  ],
+  "checkpoints": [
+    {"name": "Clarendon", "lon": 150.7914, "lat": -33.6098, "radius": 80, "expect": ["T1", "T5"], "absent": ["T2", "T9"]},
+    {"name": "Harbour Bridge", "lon": 151.2105, "lat": -33.852, "radius": 80, "expect": ["T1", "T9"], "absent": ["T2", "T4", "T8"]},
+    {"name": "Edmondson Park", "lon": 150.8434, "lat": -33.9596, "radius": 80, "expect": ["T2", "T5"], "absent": ["T8"]},
+    {"name": "Macarthur", "lon": 150.7967, "lat": -34.072, "radius": 150, "expect": ["T8"], "absent": ["T2", "T5"]},
+    {"name": "Olympic Park loop", "lon": 151.0734, "lat": -33.8485, "radius": 80, "expect": ["T7"], "absent": ["T1", "T2"]}
+  ]
+}

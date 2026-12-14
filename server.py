@@ -21,6 +21,8 @@ from urllib.parse import parse_qs, urlparse
 
 from google.transit import gtfs_realtime_pb2
 
+from colours import colour_of
+
 ROOT = Path(__file__).parent
 PUBLIC = (ROOT / "public").resolve()
 LINES_PATH = ROOT / "data" / "lines.geojson"
@@ -630,7 +632,7 @@ def decode_feed(raw):
         timestamp = int(vehicle.timestamp) if vehicle.HasField("timestamp") and vehicle.timestamp else None
         info = match_line(route_id, label)
         if info is None and (route_id.upper().startswith("4T") or route_id.upper().startswith("CTY")):
-            info = {"line": "", "name": "Regional", "color": "#312E81", "group": "Regional"}
+            info = {"line": "", "name": "Regional", "color": colour_of("REG"), "group": "Regional"}
         consist, cars = consist_fields(descriptor.id)
         code, trip_cars = trip_set(trip_id)
         # The vehicle model is the set out on the line. The trip id is the

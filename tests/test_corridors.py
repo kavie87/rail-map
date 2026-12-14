@@ -1,6 +1,11 @@
 import unittest
 
-from build_corridors import CLASS_OF, T7_SPUR, build, lane_slots, metres
+import json
+import math
+from pathlib import Path
+
+from build_corridors import CLASS_OF, T7_SPUR, build, lane_slots, metres, thin
+from colours import COLOURS
 
 
 def feature(code, coords, group=None):
@@ -142,6 +147,86 @@ class CorridorTests(unittest.TestCase):
         self.assertEqual(slots["T1"], -1)
         self.assertEqual(slots["T2"], 0)
         self.assertEqual(slots["T9"], 1)
+
+    def test_a_route_keeps_its_lane_when_its_partner_ends(self):
+        whole = column(151.0, -33.90, -33.80)
+        middle = column(151.00008, -33.86, -33.84)
+        built, _stats = build([feature("T1", whole), feature("T2", middle)])
+        slots = {item["properties"]["slot"] for item in built if item["properties"]["line"] == "T1"}
+        self.assertEqual(slots, {-0.5})
+
+    def test_same_colour_services_keep_both_identities(self):
+        coords = column(151.0, -33.90, -33.80)
+        built, _stats = build([feature("T4", coords), feature("SCO", coords)])
+        by_line = {item["properties"]["line"]: item for item in built}
+        self.assertEqual(set(by_line), {"T4", "SCO"})
+        self.assertEqual(by_line["SCO"]["properties"]["cover"], "T4")
+        self.assertEqual(by_line["SCO"]["properties"]["slot"], by_line["T4"]["properties"]["slot"])
+        self.assertEqual(by_line["SCO"]["properties"]["color"], "#005BA5")
+        self.assertIn("T4", by_line["SCO"]["properties"]["routes"].split(","))
+        self.assertIn("SCO", by_line["T4"]["properties"]["routes"].split(","))
+
+    def test_southern_highlands_is_not_folded_into_t8(self):
+        coords = column(151.0, -33.90, -33.80)
+        built, _stats = build([feature("T8", coords), feature("SHL", coords)])
+        by_line = {item["properties"]["line"]: item for item in built}
+        self.assertEqual(by_line["SHL"]["properties"]["color"], "#4F9F45")
+        self.assertEqual(by_line["SHL"]["properties"]["cover"], "")
+        self.assertNotEqual(by_line["SHL"]["properties"]["slot"], by_line["T8"]["properties"]["slot"])
+
+    def test_thin_keeps_the_final_point(self):
+        coords = [[151.0, -33.9], [151.0, -33.89999], [151.00001, -33.89998]]
+        self.assertEqual(thin(coords)[-1], coords[-1])
+
+    def test_normal_overlay_matches_the_route_reference(self):
+        corridors = json.loads(Path("public/corridors.geojson").read_text(encoding="utf-8"))["features"]
+        reference = json.loads(Path("data/route-membership.json").read_text(encoding="utf-8"))
+
+        def metres_to_segment(lon, lat, a, b):
+            lat_m = math.radians(lat)
+            ax = (a[0] - lon) * 111320 * math.cos(lat_m)
+            ay = (a[1] - lat) * 110540
+            bx = (b[0] - lon) * 111320 * math.cos(lat_m)
+            by = (b[1] - lat) * 110540
+            dx = bx - ax
+            dy = by - ay
+            length2 = dx * dx + dy * dy
+            if length2 <= 1:
+                return math.hypot(ax, ay)
+            along = max(0.0, min(1.0, -(ax * dx + ay * dy) / length2))
+            return math.hypot(ax + dx * along, ay + dy * along)
+
+        for item in reference["checkpoints"]:
+            found = set()
+            for feature in corridors:
+                coords = feature["geometry"]["coordinates"]
+                for index in range(len(coords) - 1):
+                    if metres_to_segment(item["lon"], item["lat"], coords[index], coords[index + 1]) <= item["radius"]:
+                        found.add(feature["properties"]["line"])
+                        break
+            for code in item["expect"]:
+                self.assertIn(code, found, item["name"])
+            for code in item["absent"]:
+                self.assertNotIn(code, found, item["name"])
+
+    def test_colours_come_from_one_table(self):
+        file_colours = json.loads(Path("public/colours.json").read_text(encoding="utf-8"))
+        self.assertEqual(file_colours["T3"], "#F36F21")
+        self.assertEqual(file_colours["T4"], "#005BA5")
+        self.assertEqual(file_colours["T6"], "#7C3E20")
+        self.assertEqual(file_colours["SCO"], "#005BA5")
+        self.assertEqual(file_colours["SHL"], "#4F9F45")
+        self.assertEqual(file_colours["REG"], "#312E81")
+        self.assertEqual(COLOURS["T1"], "#F99D1C")
+        self.assertNotEqual(file_colours["T8"], file_colours["SHL"])
+
+    def test_occasional_campbelltown_workings_are_not_the_normal_overlay(self):
+        south = column(150.8, -34.07, -34.02)
+        occasional = feature("T2", south)
+        occasional["properties"]["variant"] = "City Circle to Campbelltown via Granville"
+        built, _stats = build([occasional, feature("T8", south)])
+        self.assertFalse(any(item["properties"]["line"] == "T2" for item in built))
+        self.assertTrue(any(item["properties"]["line"] == "T8" for item in built))
 
     def test_olympic_park_stops_at_the_station(self):
         balloon = column(151.07, -33.85, -33.84) + [[151.08, -33.85]]

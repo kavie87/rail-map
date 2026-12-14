@@ -864,33 +864,42 @@ function setBanner() {
 }
 
 function offsetExpr() {
-  // One step is about one stroke wide, so shared colours sit against each other.
+  // Centre-to-centre gap stays just wider than the stroke, at every zoom.
   return [
     "interpolate", ["linear"], ["zoom"],
-    8, ["*", ["get", "slot"], 2.4],
-    10, ["*", ["get", "slot"], 3.4],
-    12, ["*", ["get", "slot"], 4.6],
-    14, ["*", ["get", "slot"], 6],
-    16, ["*", ["get", "slot"], 7.5],
+    8, ["*", ["get", "slot"], 1.8],
+    10, ["*", ["get", "slot"], 2.2],
+    12, ["*", ["get", "slot"], 2.8],
+    14, ["*", ["get", "slot"], 3.6],
+    16, ["*", ["get", "slot"], 4.4],
+    18, ["*", ["get", "slot"], 5.2],
   ];
 }
 
 function lineFilter() {
   const visible = [...state.lines];
   if (!visible.length) return ["==", ["get", "line"], ""];
-  return ["in", ["get", "line"], ["literal", visible]];
+  // A same-colour partner keeps its own identity. It is drawn only when the
+  // line it shares a lane with has been filtered out, so the two do not stack.
+  return ["all",
+    ["in", ["get", "line"], ["literal", visible]],
+    ["any",
+      ["==", ["coalesce", ["get", "cover"], ""], ""],
+      ["!", ["in", ["get", "cover"], ["literal", visible]]],
+    ],
+  ];
 }
 
 function lineOpacity() {
   const groups = [...state.fleets].map((id) => FLEET_GROUPS[id]).filter(Boolean);
   if (groups.length) {
-    return ["case", ["in", ["get", "group"], ["literal", groups]], 0.96, 0.12];
+    return ["case", ["in", ["get", "group"], ["literal", groups]], 1, 0.12];
   }
   const query = state.query.trim().toLowerCase();
-  if (!query) return 0.94;
+  if (!query) return 1;
   const matched = catalog.filter(lineMatchesQuery).map((line) => line.code);
   if (!matched.length) return 0.94;
-  return ["case", ["in", ["get", "line"], ["literal", matched]], 0.96, 0.14];
+  return ["case", ["in", ["get", "line"], ["literal", matched]], 1, 0.14];
 }
 
 function labelFont() {
@@ -1230,7 +1239,7 @@ function applyMap() {
   for (const id of ["lines-casing", "lines-color", "lines-dash"]) {
     if (!map.getLayer(id)) return;
     map.setFilter(id, id === "lines-dash" ? dashed : solid);
-    map.setPaintProperty(id, "line-opacity", id === "lines-casing" ? 0.8 : opacity);
+    map.setPaintProperty(id, "line-opacity", id === "lines-casing" ? ["*", 0.28, opacity] : opacity);
     map.setPaintProperty(id, "line-offset", offset);
   }
   const data = trainCollection();
@@ -1276,11 +1285,15 @@ function firstLabelId() {
 }
 
 function hideBasemapRail() {
-  // The basemap draws every railway in black. Our lines replace that, including
-  // the freight corridors, so the old black stroke does not sit beside them.
+  // Keep yards, sidings and uncovered track visible, without a second black railway.
   for (const layer of map.getStyle().layers || []) {
     if (layer.type !== "line" || !/rail/.test(layer.id)) continue;
-    map.setLayoutProperty(layer.id, "visibility", "none");
+    try {
+      map.setPaintProperty(layer.id, "line-color", "#94a3b8");
+      map.setPaintProperty(layer.id, "line-opacity", 0.35);
+    } catch (error) {
+      map.setLayoutProperty(layer.id, "visibility", "none");
+    }
   }
 }
 
@@ -1330,7 +1343,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": "#070b10",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 4, 3.2, 7, 2.2, 10, 3.4, 13, 5, 16, 6.2],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 2.2, 12, 3.0, 16, 4.2, 18, 5.0],
       "line-opacity": 0.8,
       "line-offset": offsetExpr(),
     },
@@ -1342,8 +1355,8 @@ function addLayers() {
     layout,
     paint: {
       "line-color": ["get", "color"],
-      "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.4, 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
-      "line-opacity": 0.94,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.6, 12, 2.4, 16, 3.4, 18, 4.0],
+      "line-opacity": 1,
       "line-offset": offsetExpr(),
     },
   }, before);
@@ -1355,8 +1368,8 @@ function addLayers() {
     layout,
     paint: {
       "line-color": ["get", "color"],
-      "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.4, 7, 1.2, 10, 2.2, 13, 3.4, 16, 4.4],
-      "line-opacity": 0.94,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.6, 12, 2.4, 16, 3.4, 18, 4.0],
+      "line-opacity": 1,
       "line-offset": offsetExpr(),
       "line-dasharray": [2, 1.6],
     },
@@ -1742,7 +1755,7 @@ async function main() {
     return;
   }
   const collection = await response.json();
-  const corridorResponse = await fetch("/corridors.geojson?v=56");
+  const corridorResponse = await fetch("/corridors.geojson?v=57");
   if (corridorResponse.ok) {
     const corridors = await corridorResponse.json();
     if (corridors.features && corridors.features.length > 20) {
@@ -1750,6 +1763,18 @@ async function main() {
     }
   }
   if (!lineFeatures.length) lineFeatures = displayLines(collection.features || []);
+  try {
+    const paletteResponse = await fetch("/colours.json");
+    if (paletteResponse.ok) {
+      const palette = await paletteResponse.json();
+      for (const feature of lineFeatures) {
+        const hex = palette[feature.properties.line];
+        if (hex) feature.properties.color = hex;
+      }
+    }
+  } catch (error) {
+    // The feature colours already came from the same table.
+  }
   if (DIAG) {
     const infra = await fetch("/olympic-loop.geojson");
     if (infra.ok) {

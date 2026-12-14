@@ -217,15 +217,30 @@ def densify(coords, step):
     return out
 
 
+def endpoint(tags, key):
+    value = tags.get(key)
+    if value is None or value == "":
+        return None
+    return value
+
+
+def shares_node(left, right):
+    """True only when both ways carry a node id and one end is the same node."""
+    ends = []
+    for tags in (left, right):
+        ends.append([endpoint(tags, "from"), endpoint(tags, "to")])
+    for node in ends[0]:
+        if node is not None and node in ends[1]:
+            return True
+    return False
+
+
 def transition(previous, current):
     if previous is None or current is None:
         return 35.0
     if previous["way"]["id"] == current["way"]["id"]:
         return 0.0 if current["dist"] <= STAY_M else 400.0
-    shares = previous["way"]["tags"].get("from") == current["way"]["tags"].get("from")
-    shares = shares or previous["way"]["tags"].get("from") == current["way"]["tags"].get("to")
-    shares = shares or previous["way"]["tags"].get("to") == current["way"]["tags"].get("from")
-    shares = shares or previous["way"]["tags"].get("to") == current["way"]["tags"].get("to")
+    shares = shares_node(previous["way"]["tags"], current["way"]["tags"])
     # A way that shares a node is the continuation of this track. Allow the
     # same distance already used to stay on the current way, so a short
     # connecting edge is not replaced by the old shape.
@@ -323,14 +338,24 @@ def way_slice(way, start, end):
 def stitch(samples, chosen):
     out = []
 
-    def add(point):
-        if not out or metres(out[-1], point) >= 2:
-            out.append([round(point[0], 5), round(point[1], 5)])
+    def add(point, force=False):
+        rounded = [round(point[0], 6), round(point[1], 6)]
+        if force or not out or metres(out[-1], rounded) >= 2:
+            if out and metres(out[-1], rounded) < 0.05:
+                out[-1] = rounded
+            else:
+                out.append(rounded)
 
     index = 0
     while index < len(chosen):
         item = chosen[index]
         if item is None:
+            previous = chosen[index - 1] if index else None
+            following = chosen[index + 1] if index + 1 < len(chosen) else None
+            # A gap between two connected ways is the railway, not the old shape.
+            if previous and following and shares_node(previous["way"]["tags"], following["way"]["tags"]):
+                index += 1
+                continue
             add(samples[index])
             index += 1
             continue
@@ -342,8 +367,8 @@ def stitch(samples, chosen):
         # Draw the slice in the direction the shape is travelling.
         if metres(piece[0], samples[index]) > metres(piece[-1], samples[index]):
             piece.reverse()
-        for point in piece:
-            add(point)
+        for cursor, point in enumerate(piece):
+            add(point, force=cursor == len(piece) - 1)
         index = end
     if len(out) < 2:
         return [[round(point[0], 5), round(point[1], 5)] for point in samples]

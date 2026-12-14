@@ -11,6 +11,8 @@ import json
 import math
 from pathlib import Path
 
+from colours import colour_of
+
 ROOT = Path(__file__).parent
 LINES = ROOT / "data" / "lines.geojson"
 OUT = ROOT / "public" / "corridors.geojson"
@@ -30,8 +32,10 @@ ORDER = [
     "BMT", "CCN", "SCO", "SHL", "HUN", "REG", "M", "FR",
     "L1", "L2", "L3", "L4", "LX", "NLR",
 ]
-# Intercity colours that continue a suburban line occupy that line's lane.
-SAME_COLOUR = {"SCO": "T4", "CCN": "T9", "SHL": "T8"}
+# Same colour does not mean the same service. The intercity line keeps its
+# identity and shares the suburban line's lane. Southern Highlands stays its
+# own green, so it is not in this table.
+LANE_WITH = {"SCO": "T4", "CCN": "T9"}
 CLASS_OF = {}
 for _code in ("T1", "T2", "T3", "T4", "T5", "T6", "T8", "T9", "BMT", "CCN", "SCO", "SHL", "HUN", "REG"):
     CLASS_OF[_code] = "passenger"
@@ -152,7 +156,7 @@ class Spine:
 
     def cover(self, line, arc0, arc1, dash, dist):
         start, end = (arc0, arc1) if arc0 <= arc1 else (arc1, arc0)
-        if end - start < 8:
+        if end - start < 1:
             return
         self.runs.append({
             "line": line,
@@ -243,6 +247,20 @@ class Grid:
         return (dist, spine, arc, foot)
 
 
+def normal_overlay(code, variant):
+    """Keep the normal network map. Occasional and historical workings stay off it."""
+    text = (variant or "").lower()
+    if code == "T2" and ("campbelltown" in text or "bankstown" in text or "regents park" in text):
+        return False
+    if code == "T3" and "bankstown" in text:
+        return False
+    if code == "T5" and "campbelltown" in text:
+        return False
+    if code == "T8" and "leppington" in text:
+        return False
+    return True
+
+
 def prepare(features):
     """One oriented stroke per route piece, with the Olympic Park override applied."""
     catalog = {}
@@ -269,11 +287,13 @@ def prepare(features):
                 "props": props,
             })
             continue
+        if not normal_overlay(code, props.get("variant") or ""):
+            continue
         for part in parts_of(feature.get("geometry")):
             if len(part) < 2:
                 continue
             coords = orient(part)
-            if length_of(coords) < 20:
+            if length_of(coords) < 2:
                 continue
             strokes.append({
                 "line": code,
@@ -363,7 +383,7 @@ def follow(stroke, grid):
             if end < len(coords) and hits[end]:
                 piece = piece + [hits[end][3]]
             piece = thin(piece)
-            if len(piece) >= 2 and length_of(piece) >= 15:
+            if len(piece) >= 2:
                 made = Spine(piece, stroke["kind"], stroke.get("profile"))
                 made.cover(stroke["line"], 0, made.length, stroke["dash"], 0)
                 grid.add(made)
@@ -374,9 +394,11 @@ def thin(coords):
     if not coords:
         return []
     kept = [coords[0]]
-    for point in coords[1:]:
+    for point in coords[1:-1]:
         if metres(kept[-1], point) >= 2:
             kept.append(point)
+    if len(coords) > 1 and kept[-1] != coords[-1]:
+        kept.append(coords[-1])
     return kept
 
 
@@ -402,13 +424,23 @@ def slice_spine(spine, start, end):
         if start < distance < end:
             coords.append(spine.coords[index])
     coords.append(point_at(spine, end))
-    return [[round(point[0], 5), round(point[1], 5)] for point in thin(coords)]
+    return [[round(point[0], 6), round(point[1], 6)] for point in thin(coords)]
+
+
+def lane_lines(lines):
+    """Lines that each take a lane. A same-colour intercity partner does not add one."""
+    present = set(lines)
+    return [code for code in lines if not (code in LANE_WITH and LANE_WITH[code] in present)]
 
 
 def lane_slots(lines):
-    ordered = sorted(lines, key=lambda code: ORDER.index(code) if code in ORDER else 99)
+    ordered = sorted(lane_lines(lines), key=lambda code: ORDER.index(code) if code in ORDER else 99)
     count = len(ordered)
-    return {code: index - (count - 1) / 2 for index, code in enumerate(ordered)}, ordered
+    slots = {code: index - (count - 1) / 2 for index, code in enumerate(ordered)}
+    for code, primary in LANE_WITH.items():
+        if code in lines and primary in slots:
+            slots[code] = slots[primary]
+    return slots, ordered
 
 
 def emit(grid, catalog):
@@ -416,16 +448,21 @@ def emit(grid, catalog):
     shared = 0
     low = []
     for spine in grid.spines:
-        if not spine.runs or spine.length < 15:
+        if not spine.runs or spine.length < 2:
             continue
         cuts = {0.0, spine.length}
         for run in spine.runs:
             cuts.add(max(0.0, min(spine.length, run["start"])))
             cuts.add(max(0.0, min(spine.length, run["end"])))
         bounds = sorted(cuts)
+        union = []
+        for run in spine.runs:
+            if run["line"] not in union:
+                union.append(run["line"])
+        stable_slots, _stable_order = lane_slots(union)
         pieces = []
         for start, end in zip(bounds, bounds[1:]):
-            if end - start < 12:
+            if end - start < 1:
                 continue
             mid = (start + end) * 0.5
             present = {}
@@ -436,9 +473,6 @@ def emit(grid, catalog):
                         present[run["line"]] = run
             if not present:
                 continue
-            for kept, dropped in SAME_COLOUR.items():
-                if kept in present and dropped in present:
-                    del present[kept]
             pieces.append((start, end, present))
         # Fold a very short membership blip into the longer neighbour.
         folded = []
@@ -453,16 +487,15 @@ def emit(grid, catalog):
             coords = slice_spine(spine, start, end)
             if len(coords) < 2:
                 continue
-            slots, ordered = lane_slots(present)
-            if len(ordered) > 1:
+            ordered = sorted(present, key=lambda code: ORDER.index(code) if code in ORDER else 99)
+            if len(lane_lines(present)) > 1:
                 shared += 1
             for code in ordered:
                 run = present[code]
                 props = catalog.get(code) or {}
-                colour = props.get("color") or "#8B97A3"
-                # South Coast is the same blue as T4. The Highlands green is not.
-                if code == "SCO":
-                    colour = (catalog.get("T4") or {}).get("color") or colour
+                colour = colour_of(code, props.get("color") or "#8B97A3")
+                partner = LANE_WITH.get(code, "")
+                cover = partner if partner in present else ""
                 mean = run["dist"]
                 match = "shared" if mean > 0 else "source"
                 if mean > 16:
@@ -475,10 +508,11 @@ def emit(grid, catalog):
                         "name": props.get("name") or code,
                         "group": props.get("group") or "",
                         "color": colour,
-                        "slot": slots[code],
+                        "slot": stable_slots.get(code, 0),
                         "lane": ordered.index(code),
-                        "lanes": len(ordered),
+                        "lanes": len(lane_lines(union)),
                         "routes": ",".join(ordered),
+                        "cover": cover,
                         "corridor": spine.id,
                         "match": match,
                         "dash": run["dash"],
@@ -610,7 +644,7 @@ def build(features, rail_features=None):
         # when an existing spine claims the whole stroke.
         before = len(grid.spines)
         follow(stroke, grid)
-        if len(grid.spines) == before and made.length >= 15:
+        if len(grid.spines) == before and made.length >= 2:
             # The stroke never left a spine, so it has no geometry of its own.
             # If nothing covered a spine either, keep the source shape.
             claimed = False
@@ -759,7 +793,7 @@ def write_report(source_km, built_km, stats):
         "",
         "## Colours",
         "",
-        "The poster palette is unchanged. Regional stays indigo `#312E81`. Southern Highlands stays `#4F9F45`. T1 `#F99D1C` and Blue Mountains `#F6A81B` stay the western pair. T9 and Central Coast share `#D21F2F`. South Coast is drawn as T4 `#005BA4`. T8 `#00964C` and the Highlands green stay different. No second palette was loaded.",
+        "Route colours come from public/colours.json. T3 is `#F36F21`, T4 and South Coast are `#005BA5`, T6 is `#7C3E20`. Southern Highlands stays `#4F9F45`. Regional stays `#312E81`. T9 and Central Coast share `#D21F2F` but keep separate route identities. Earlier poster samples used T3 `#F26521`, T4 `#005BA4` and T6 `#7C3E21`; those one-digit differences are not used.",
         "",
         "## Deviations kept on purpose",
         "",
@@ -801,10 +835,10 @@ def check(features):
         coords = feature["geometry"]["coordinates"]
         if len(coords) < 2:
             problems.append(f"{props['line']} has a broken piece")
-        if props["line"] == "T7":
+        if props["line"] == "T7" and not props.get("loop"):
             for lon, _lat in coords:
                 if lon > 151.0722:
-                    problems.append("Olympic Park line passes the station into the balloon loop")
+                    problems.append("Olympic Park shuttle passes the station into the balloon loop")
                     break
         if props["group"] == "Metro" and any(code.startswith("T") for code in props["routes"].split(",")):
             problems.append("Metro shares a corridor with a suburban line")
@@ -813,6 +847,54 @@ def check(features):
         key = (props["corridor"], props["line"], round(coords[0][0], 4), round(coords[0][1], 4))
         seen[key] = seen.get(key, 0) + 1
     return problems
+
+
+def olympic_loop_features():
+    """The physical Olympic Park balloon, drawn in T7 grey in normal viewing."""
+    source = ROOT / "data" / "osm" / "railways.geojson"
+    public = ROOT / "public" / "olympic-loop.geojson"
+    chosen = []
+    if source.is_file():
+        data = json.loads(source.read_text(encoding="utf-8"))
+        for feature in data.get("features") or []:
+            props = feature.get("properties") or {}
+            label = f"{props.get('ref') or ''} {props.get('name') or ''}"
+            if "Homebush Bay Loop" not in label and "Platform Road" not in label:
+                continue
+            coords = feature["geometry"]["coordinates"]
+            if not any(151.063 < lon < 151.080 and -33.854 < lat < -33.842 for lon, lat in coords):
+                continue
+            chosen.append(feature)
+        if chosen:
+            public.write_text(
+                json.dumps({"type": "FeatureCollection", "features": chosen}, separators=(",", ":")),
+                encoding="utf-8",
+            )
+    if not chosen and public.is_file():
+        chosen = json.loads(public.read_text(encoding="utf-8")).get("features") or []
+    drawn = []
+    for feature in chosen:
+        drawn.append({
+            "type": "Feature",
+            "properties": {
+                "line": "T7",
+                "name": "Olympic Park",
+                "group": "Sydney Trains",
+                "color": colour_of("T7"),
+                "slot": 0,
+                "lane": 0,
+                "lanes": 1,
+                "routes": "T7",
+                "cover": "",
+                "corridor": "olympic-loop",
+                "match": "infrastructure",
+                "dash": 0,
+                "variant": "balloon loop",
+                "loop": 1,
+            },
+            "geometry": feature["geometry"],
+        })
+    return drawn
 
 
 def main():
@@ -824,6 +906,7 @@ def main():
         rail = json.loads(rail_path.read_text(encoding="utf-8")).get("features") or []
         print(f"using {len(rail)} cached railway ways", flush=True)
     built, stats = build(source, rail)
+    built.extend(olympic_loop_features())
     problems = check(built)
     collection = {"type": "FeatureCollection", "name": "nsw-rail-corridors", "features": built}
     OUT.parent.mkdir(parents=True, exist_ok=True)
