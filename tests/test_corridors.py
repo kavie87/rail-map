@@ -39,6 +39,20 @@ class CorridorTests(unittest.TestCase):
         self.assertEqual(slots["T1"], -0.5)
         self.assertEqual(slots["T2"], 0.5)
 
+    def test_the_return_direction_stays_on_the_same_centreline(self):
+        forward = column(151.0, -33.90, -33.80)
+        reverse = list(reversed(forward))
+        built, _stats = build([feature("T1", forward), feature("T9", reverse)])
+        self.assertEqual(len(built), 2)
+        geometries = {
+            tuple(tuple(round(value, 6) for value in point) for point in item["geometry"]["coordinates"])
+            for item in built
+        }
+        self.assertEqual(len(geometries), 1)
+        slots = {item["properties"]["line"]: item["properties"]["slot"] for item in built}
+        self.assertEqual(slots["T1"], -0.5)
+        self.assertEqual(slots["T9"], 0.5)
+
     def test_a_crossing_line_is_not_replaced_by_the_line_it_crosses(self):
         north = column(151.0, -33.90, -33.80)
         east = [
@@ -75,6 +89,52 @@ class CorridorTests(unittest.TestCase):
         for item in freight_features:
             self.assertEqual(item["properties"]["routes"], "FR")
             self.assertNotEqual(item["geometry"]["coordinates"][0][0], 151.0)
+
+    def test_a_tunnel_profile_does_not_fold_into_the_surface_track(self):
+        surface = column(151.0, -33.90, -33.80)
+        tunnel = column(151.0001, -33.90, -33.80)
+        rails = [
+            {
+                "type": "Feature",
+                "properties": {"id": 1, "from": 1, "to": 2, "railway": "rail", "usage": "main", "operator": "RailCorp"},
+                "geometry": {"type": "LineString", "coordinates": surface},
+            },
+            {
+                "type": "Feature",
+                "properties": {"id": 2, "from": 3, "to": 4, "railway": "rail", "usage": "main", "operator": "RailCorp", "tunnel": "yes", "layer": "-1"},
+                "geometry": {"type": "LineString", "coordinates": tunnel},
+            },
+        ]
+        built, _stats = build([feature("T1", surface), feature("T8", tunnel)], rails)
+        t1 = [item["geometry"]["coordinates"][0][0] for item in built if item["properties"]["line"] == "T1"]
+        t8 = [item["geometry"]["coordinates"][0][0] for item in built if item["properties"]["line"] == "T8"]
+        self.assertTrue(t1 and t8)
+        self.assertNotEqual(round(t1[0], 5), round(t8[0], 5))
+
+    def test_a_bridge_section_shares_one_corridor(self):
+        surface = column(151.0, -33.90, -33.85)
+        bridge = column(151.0, -33.85, -33.80)
+        whole = column(151.0, -33.90, -33.80)
+        rails = [
+            {
+                "type": "Feature",
+                "properties": {"id": 1, "from": 1, "to": 2, "railway": "rail", "usage": "main"},
+                "geometry": {"type": "LineString", "coordinates": surface},
+            },
+            {
+                "type": "Feature",
+                "properties": {"id": 2, "from": 2, "to": 3, "railway": "rail", "usage": "main", "bridge": "yes"},
+                "geometry": {"type": "LineString", "coordinates": bridge},
+            },
+        ]
+        built, _stats = build([feature("T1", whole), feature("T9", bridge)], rails)
+        bridge_t9 = [
+            item for item in built
+            if item["properties"]["line"] == "T9" and item["geometry"]["coordinates"][0][1] > -33.86
+        ]
+        self.assertTrue(bridge_t9)
+        for item in bridge_t9:
+            self.assertIn("T1", item["properties"]["routes"].split(","))
 
     def test_lane_formula(self):
         slots, ordered = lane_slots(["T9", "T1", "T2"])

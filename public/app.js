@@ -44,6 +44,8 @@ const state = {
 };
 
 let lineFeatures = [];
+let infrastructure = [];
+const DIAG = new URLSearchParams(location.search).has("diag");
 let catalog = [];
 let map;
 let mapReady = false;
@@ -1286,6 +1288,23 @@ function addLayers() {
   if (map.getSource("lines")) return;
   hideBasemapRail();
   const before = firstLabelId();
+  if (infrastructure.length) {
+    map.addSource("infrastructure", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: infrastructure },
+    });
+    map.addLayer({
+      id: "infrastructure",
+      type: "line",
+      source: "infrastructure",
+      paint: {
+        "line-color": "#64748b",
+        "line-width": 2,
+        "line-dasharray": [1, 1],
+        "line-opacity": 0.9,
+      },
+    }, before);
+  }
   map.addSource("lines", {
     type: "geojson",
     data: { type: "FeatureCollection", features: lineFeatures },
@@ -1723,7 +1742,7 @@ async function main() {
     return;
   }
   const collection = await response.json();
-  const corridorResponse = await fetch("/corridors.geojson?v=53");
+  const corridorResponse = await fetch("/corridors.geojson?v=56");
   if (corridorResponse.ok) {
     const corridors = await corridorResponse.json();
     if (corridors.features && corridors.features.length > 20) {
@@ -1731,6 +1750,13 @@ async function main() {
     }
   }
   if (!lineFeatures.length) lineFeatures = displayLines(collection.features || []);
+  if (DIAG) {
+    const infra = await fetch("/olympic-loop.geojson");
+    if (infra.ok) {
+      const data = await infra.json();
+      infrastructure = data.features || [];
+    }
+  }
   catalog = buildCatalog(lineFeatures);
   restoreVisible();
   renderLines();

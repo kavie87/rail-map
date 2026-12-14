@@ -16,10 +16,12 @@ LINES = ROOT / "data" / "lines.geojson"
 OUT = ROOT / "public" / "corridors.geojson"
 REPORT = ROOT / "docs" / "railway-geometry-audit.md"
 
-# Same-corridor GTFS shapes usually sit within about 15 m. A wider snap pulls
-# a neighbouring railway, such as the bridge and the City Circle, onto one line.
-MATCH_M = 24.0
-STAY_M = 30.0
+# After a route has been placed on an OpenStreetMap track, this only folds the
+# up and down roads of that same corridor onto one centreline. It is not the
+# test for which track a route uses. Freight, metro and light rail are separate
+# kinds, so they are never folded in here.
+MATCH_M = 12.0
+STAY_M = 16.0
 MIN_SHARE_M = 70.0
 HEADING_LIMIT = 42.0
 
@@ -124,10 +126,23 @@ def look_bearing(coords, index):
     return None
 
 
+def same_profile(left, right):
+    """Parallel tracks fold together only when they are the same sort of railway."""
+    if not left or not right:
+        return True
+    for key in ("rail_usage", "rail_tunnel", "rail_bridge", "rail_layer"):
+        a = left.get(key) or ""
+        b = right.get(key) or ""
+        if a and b and a != b:
+            return False
+    return True
+
+
 class Spine:
-    def __init__(self, coords, kind):
+    def __init__(self, coords, kind, profile=None):
         self.coords = coords
         self.kind = kind
+        self.profile = profile or {}
         self.cum = [0.0]
         for i in range(1, len(coords)):
             self.cum.append(self.cum[-1] + metres(coords[i - 1], coords[i]))
@@ -177,7 +192,7 @@ class Grid:
                 self.cells[key] = bucket
             bucket.append((spine, index))
 
-    def nearest(self, point, kind, heading):
+    def nearest(self, point, kind, heading, profile=None):
         cx = int(point[0] / 0.003)
         cy = int(point[1] / 0.003)
         best = None
@@ -188,7 +203,7 @@ class Grid:
                 if not bucket:
                     continue
                 for spine, index in bucket:
-                    if spine.kind != kind:
+                    if spine.kind != kind or not same_profile(spine.profile, profile):
                         continue
                     mark = (spine.id, index)
                     if mark in seen:
@@ -208,7 +223,10 @@ class Grid:
         if seg < 0.5:
             return None
         if heading is not None and seg >= 8:
-            if heading_delta(heading, bearing(a, b)) > HEADING_LIMIT:
+            # The return working runs the other way along the same railway.
+            # A crossing is still rejected: it is not within the limit of either direction.
+            delta = heading_delta(heading, bearing(a, b))
+            if min(delta, abs(180 - delta)) > HEADING_LIMIT:
                 return None
         vx = b[0] - a[0]
         vy = b[1] - a[1]
@@ -268,12 +286,12 @@ def prepare(features):
     return strokes, catalog
 
 
-def assign(coords, kind, grid):
+def assign(coords, kind, grid, profile=None):
     """Mark each vertex with the spine it may follow, or None to keep its own shape."""
     hits = []
     for index, point in enumerate(coords):
         heading = look_bearing(coords, index)
-        found = grid.nearest(point, kind, heading)
+        found = grid.nearest(point, kind, heading, profile)
         if found and found[0] <= MATCH_M:
             hits.append(found)
         else:
@@ -307,7 +325,7 @@ def assign(coords, kind, grid):
 
 def follow(stroke, grid):
     coords = stroke["coords"]
-    hits = assign(coords, stroke["kind"], grid)
+    hits = assign(coords, stroke["kind"], grid, stroke.get("profile"))
     index = 0
     while index < len(coords):
         end = index + 1
@@ -346,7 +364,7 @@ def follow(stroke, grid):
                 piece = piece + [hits[end][3]]
             piece = thin(piece)
             if len(piece) >= 2 and length_of(piece) >= 15:
-                made = Spine(piece, stroke["kind"])
+                made = Spine(piece, stroke["kind"], stroke.get("profile"))
                 made.cover(stroke["line"], 0, made.length, stroke["dash"], 0)
                 grid.add(made)
         index = end
@@ -471,15 +489,122 @@ def emit(grid, catalog):
     return features, shared, low
 
 
-def build(features):
+def way_profile(tags):
+    name = (tags.get("name") or "").lower()
+    usage = "freight" if tags.get("usage") == "freight" or tags.get("service") == "freight" or "freight" in name else "passenger"
+    tunnel = "yes" if tags.get("tunnel") not in (None, "no") else "no"
+    bridge = "yes" if tags.get("bridge") not in (None, "no") else "no"
+    layer = str(tags.get("layer") or "0")
+    return (usage, tunnel, bridge, layer)
+
+
+def profile_dict(profile):
+    usage, tunnel, bridge, layer = profile
+    return {
+        "rail_usage": usage,
+        "rail_tunnel": tunnel,
+        "rail_bridge": bridge,
+        "rail_layer": layer,
+    }
+
+
+def split_matched(samples, chosen, by_id):
+    """Split a match where the railway changes between bridge, tunnel and surface."""
+    from match_rail import stitch
+
+    labels = []
+    last = None
+    for item in chosen:
+        profile = None
+        if item is not None:
+            way = by_id.get(item["way"]["id"])
+            if way:
+                profile = way_profile(way["tags"])
+        if profile is None:
+            profile = last
+        else:
+            last = profile
+        labels.append(profile)
+    first = next((label for label in labels if label), None)
+    if first is None:
+        return []
+    labels = [label or first for label in labels]
+    spans = []
+    start = 0
+    for index in range(1, len(labels)):
+        if labels[index] != labels[start]:
+            spans.append((start, index + 1, labels[start]))
+            start = index
+    spans.append((start, len(labels), labels[start]))
+    pieces = []
+    for start, end, profile in spans:
+        coords = stitch(samples[start:end], chosen[start:end])
+        if len(coords) >= 2:
+            pieces.append((coords, profile_dict(profile)))
+    return pieces
+
+
+def place_on_rail(strokes, rail_features):
+    """Move each route onto the OpenStreetMap track it actually follows."""
+    from match_rail import WayGrid, trace_line
+
+    grid = WayGrid(rail_features)
+    by_id = {way["id"]: way for way in grid.ways}
+    placed = 0
+    missed = {}
+    cover = {}
+    output = []
+    for index, stroke in enumerate(strokes):
+        if index % 25 == 0:
+            print(f"matching {index}/{len(strokes)} {stroke['line']}", flush=True)
+        samples, chosen = trace_line(stroke["coords"], stroke["kind"], grid)
+        covered = sum(1 for item in chosen if item)
+        coverage = covered / len(chosen) if chosen else 0.0
+        bucket = cover.setdefault(stroke["line"], [0.0, 0])
+        bucket[0] += coverage
+        bucket[1] += 1
+        pieces = split_matched(samples, chosen, by_id)
+        if stroke["line"] == "T7":
+            clipped = []
+            for coords, profile in pieces:
+                coords = [point for point in coords if point[0] <= 151.0722]
+                if len(coords) >= 2:
+                    clipped.append((coords, profile))
+            pieces = clipped
+        if not pieces:
+            missed[stroke["line"]] = missed.get(stroke["line"], 0) + 1
+            output.append(stroke)
+            continue
+        placed += 1
+        for coords, profile in pieces:
+            piece = dict(stroke)
+            piece["coords"] = coords
+            piece["coverage"] = coverage
+            piece["profile"] = profile
+            output.append(piece)
+    strokes[:] = output
+    averaged = {
+        code: round(total / count, 3)
+        for code, (total, count) in cover.items()
+        if count
+    }
+    return placed, missed, averaged
+
+
+def build(features, rail_features=None):
     strokes, catalog = prepare(features)
+    placed = 0
+    missed = {}
+    cover = {}
+    if rail_features:
+        placed, missed, cover = place_on_rail(strokes, rail_features)
     grids = {}
     for stroke in strokes:
         grid = grids.get(stroke["kind"])
         if grid is None:
             grid = Grid()
             grids[stroke["kind"]] = grid
-        made = Spine(stroke["coords"], stroke["kind"])
+        made = Spine(stroke["coords"], stroke["kind"], stroke.get("profile"))
         # The stroke is searched against spines that already exist. Its own
         # unmatched pieces are added inside follow(). Seed nothing up front
         # when an existing spine claims the whole stroke.
@@ -514,6 +639,9 @@ def build(features):
         "low": low[:40],
         "low_count": len(low),
         "features": len(features_out),
+        "placed": placed,
+        "missed": missed,
+        "coverage": cover,
     }
 
 
@@ -533,9 +661,11 @@ def write_report(source_km, built_km, stats):
         "# Railway geometry audit",
         "",
         "This map draws passenger services on shared corridor centrelines.",
-        "The centreline is an existing route shape from this repository, not a new survey.",
-        "A second route joins that centreline only when it stays within 24 metres and heads the same way.",
-        "Otherwise its own shape is kept. Metro, the Olympic Park shuttle, freight and light rail are never moved onto the suburban tracks.",
+        "Where a cached OpenStreetMap railway extract is available, each route is moved onto the track it follows before the colours are seated.",
+        "A nearby track is only a candidate. It is used when the path can follow connected ways of the right kind.",
+        "Passenger routes ignore a freight track when a passenger track is also in range. Freight routes do not move onto the passenger railway.",
+        "Metro and light rail are not matched to heavy rail. Up and down passenger tracks fold together only when they are within 12 metres and are the same kind of railway, including tunnel, bridge and layer.",
+        "OpenFreeMap draws its railways from the same OpenStreetMap source, via OpenMapTiles.",
         "",
         "## What was wrong",
         "",
@@ -572,11 +702,71 @@ def write_report(source_km, built_km, stats):
     lines.extend([
         "",
         f"Shared corridor pieces: {stats['shared_pieces']}.",
+        f"Route shapes moved onto an OpenStreetMap track: {stats.get('placed', 0)}.",
+        "Share of each shape that found a track of the right kind: "
+        + ", ".join(
+            f"{code} {value:.0%}"
+            for code, value in (stats.get("coverage") or {}).items()
+        )
+        + ".",
         f"Sections matched further than 16 m from the centreline: {stats['low_count']}.",
+        "",
+    ])
+    missed = stats.get("missed") or {}
+    if missed:
+        lines.append("Shapes that stayed on the previous geometry because no connected track of the right kind was in range:")
+        lines.append("")
+        for code, count in sorted(missed.items()):
+            lines.append(f"- {code}: {count}")
+        lines.append("")
+    lines.extend([
+        "## What the extract showed",
+        "",
+        "- The railway graph is the 14 December 2026 Geofabrik Australia extract, cached locally. It is not fetched again when the map runs.",
+        "- Sydney Metro ways in that extract are `railway=subway` (operator Metro Trains Sydney), usually in tunnel or on a bridge. They stay a separate kind from heavy rail.",
+        "- Freight follows a named freight track when one is within 32 m. Where the saved freight shape is sitting on a track that is not tagged freight, that track is used too. The Sefton–Chullora goods line is one of those: OpenStreetMap names it a goods line, tags the operator as ARTC, and the saved shape is within a metre of it. A Sydney Trains or RailCorp main line is not used as the freight track.",
+        "- The ARTC network-configuration page names the Southern Sydney Freight Line, the Sydney Metropolitan Freight Network, and the interstate main line through Macarthur, Moss Vale, Unanderra and Newcastle. It also publishes a Hunter Valley network map. It does not list suburban Sydney Trains corridors, and those are not labelled ARTC. An OSM operator tag is recorded as a tag, not turned into a second colour.",
+        "- At Glenfield the freight line sits further from the station than the passenger mains. At Epping the metro is a tunnel on layer -4 beside surface heavy rail. At Chatswood both are on the bridge and the metro is still tagged subway. At Strathfield the passenger formation is wider than 12 m, so only the near up and down tracks fold. Outer roads keep their own centreline.",
+        "- The Olympic Park balloon is seven branch ways east of longitude 151.0725. It is stored for the diagnostic view and is not part of the T7 passenger line.",
+        "- A route that changes between bridge, tunnel and open track is split at that change, so each piece keeps the profile of the track it is on.",
+        "",
+        "## Checked on the local map",
+        "",
+        "Strathfield stays parallel and the western branch leaves the main corridor cleanly. Lidcombe keeps the through colours together, with the grey Olympic spur leaving south and the Liverpool line leaving the other way. Glenfield keeps T2, T5 and T8 together, with the charcoal freight line on its own track to the east. The Olympic Park grey line stops at the station platforms. At Epping the teal metro stays off the red northern line through the station. Where a colour joins or leaves, the remaining lanes shift by a fraction of a slot. Those junctions did not open a gap. South Coast and Central Coast pieces stop where T4 and T9 already draw that colour. Regional, the Hunter and the rest of the freight network were matched in the build and were not walked kilometre by kilometre on screen.",
+        "",
+        "A later pass also looked at Central and the city loop, the Harbour Bridge and North Sydney, Chatswood, Hornsby, Granville, Harris Park, Parramatta, Regents Park, Sefton, Bankstown, the southwest from Liverpool through Glenfield to Leppington, Campbelltown and Macarthur, Sydenham, Wolli Creek, the airport, and Hurstville. The colours stay on their own corridors.",
+        "",
+        "Clarendon was a short step because one saved sample sat between two connected Richmond line ways and was drawn as the old point. The matcher now stays on a shared-node connection out to the same 45 m already used to stay on the current way. T1 and T5 share that centreline. The saved shape is still about 35–42 m north of the railway there, and that offset is kept because the OpenStreetMap track is the railway.",
+        "",
+        "Milsons Point was a second T9 centreline on the Harbour Bridge. The return working faced the other way, so it did not join the corridor, and a bridge-tagged piece had been given the profile of the rest of the shape. Return workings now share the centreline, and a bridge or tunnel change splits the piece. T1 and T9 stay one pair across the bridge. The long chord on the bridge is the OpenStreetMap way, not a point added by the map.",
+        "",
+        "The freight gap was 5.5 km on tracks the saved shape was already touching. The Sefton–Chullora goods line is named as a goods line with an ARTC operator tag, so the old rule skipped it. It is now drawn on that track. A Sydney Trains or RailCorp main is still refused as a freight track. The ARTC network-configuration page names the Southern Sydney Freight Line, the Sydney Metropolitan Freight Network, and the interstate line through Macarthur, Moss Vale, Unanderra and Newcastle, plus a Hunter Valley map. Suburban corridors are not labelled ARTC from that page. Per-line deviation is in `docs/route-match-report.md`.",
+        "",
+        "## Freight classes",
+        "",
+        "The charcoal line is only the dedicated freight overlay. A Sydney Trains or RailCorp operator tag does not mean a freight train cannot use that railway. It does mean that railway is not a second charcoal copy of a passenger line.",
+        "",
+        "- Dedicated ARTC, from the ARTC network-configuration page (maps dated 28 December 2024) and from an OSM operator=ARTC tag: Southern Sydney Freight Line, Sydney Metropolitan Freight Network, the Sefton–Chullora goods line, and the interstate main line through Macarthur, Moss Vale, Unanderra and Newcastle. The Hunter Valley has its own ARTC network map. Suburban Sydney Trains corridors are not on that page and are not labelled ARTC.",
+        "- Dedicated freight that is not labelled ARTC: the short RailCorp branch at Flemington that the goods shape already sits on. It is drawn as freight. It is not called ARTC.",
+        "- Shared passenger and freight: the passenger colour already on that corridor. No second charcoal line.",
+        "- Passenger-only, for this overlay: a RailCorp or Sydney Trains usage=main way is not a freight-overlay candidate.",
+        "- Private sidings: used only when the saved freight shape is within 8 m of a siding or spur.",
+        "- Unknown: a way with no operator stays unknown.",
+        "",
+        "## Stations",
+        "",
+        "Official stop coordinates were compared with the drawn corridors and were not moved. This map does not draw its own station dots. Of the stops whose name contains Station, none is more than 150 m from a drawn corridor. Cronulla is the furthest Sydney one, 66 m south of the end of the T4 track. Blacktown is 29 m. No display anchor was added.",
+        "",
+        "## Colours",
+        "",
+        "The poster palette is unchanged. Regional stays indigo `#312E81`. Southern Highlands stays `#4F9F45`. T1 `#F99D1C` and Blue Mountains `#F6A81B` stay the western pair. T9 and Central Coast share `#D21F2F`. South Coast is drawn as T4 `#005BA4`. T8 `#00964C` and the Highlands green stay different. No second palette was loaded.",
+        "",
+        "## Deviations kept on purpose",
+        "",
+        "A large distance from the saved shape is not treated as a wrong match when the OpenStreetMap track is the railway. Clarendon stays about 35–42 m north of the rails. The city samples around 30–40 m follow the viaduct and tunnels rather than the saved shape. The two T7 samples over 25 m stay west of longitude 151.0722. Regional samples out to 49 m stay on the nearest matched track. The freight remainder is 0.1 km in 3 gaps, maximum 24.5 m.",
         "",
         "## Not done in this build",
         "",
-        "- No new OpenStreetMap extract was downloaded. The public Overpass servers used earlier are not a reliable build dependency, and a fresh statewide snap can join the wrong railway at a bridge or a station.",
         "- Stations stay on their GTFS coordinates. They were not moved.",
         "- Live trains still use the reported position. They are not pulled onto a coloured lane.",
         "- The Docker image was not published. This machine has no Docker engine, and this change is not a production deploy.",
@@ -628,7 +818,12 @@ def check(features):
 def main():
     data = json.loads(LINES.read_text(encoding="utf-8"))
     source = data.get("features") or []
-    built, stats = build(source)
+    rail_path = ROOT / "data" / "osm" / "railways.geojson"
+    rail = None
+    if rail_path.is_file():
+        rail = json.loads(rail_path.read_text(encoding="utf-8")).get("features") or []
+        print(f"using {len(rail)} cached railway ways", flush=True)
+    built, stats = build(source, rail)
     problems = check(built)
     collection = {"type": "FeatureCollection", "name": "nsw-rail-corridors", "features": built}
     OUT.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,7 @@
 config.json
 config/
 data/gtfs/
+data/osm/
 __pycache__/
 **/__pycache__/
 _probe.py
