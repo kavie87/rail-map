@@ -6,6 +6,7 @@ dropped. Abandoned, proposed and construction tracks are not part of the
 operational graph.
 """
 
+import argparse
 import json
 from pathlib import Path
 
@@ -91,16 +92,21 @@ def inside(coords, box):
 
 
 def main():
-    if not PBF.is_file():
-        raise SystemExit(f"Missing {PBF}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pbf", type=Path, default=PBF)
+    parser.add_argument("--output", type=Path, default=OUT)
+    parser.add_argument("--keep-olympic-asset", action="store_true")
+    args = parser.parse_args()
+    if not args.pbf.is_file():
+        parser.error(f"missing {args.pbf}")
     box = network_box()
     print("reading railway ways...", flush=True)
     ways = CollectWays()
-    ways.apply_file(str(PBF))
+    ways.apply_file(str(args.pbf))
     print(f"railway ways {len(ways.ways)} nodes {len(ways.nodes)}", flush=True)
     print("reading node locations...", flush=True)
     nodes = CollectNodes(ways.nodes)
-    nodes.apply_file(str(PBF))
+    nodes.apply_file(str(args.pbf))
     features = []
     skipped = 0
     for way_id, tags, refs in ways.ways:
@@ -120,9 +126,11 @@ def main():
             "properties": {"id": way_id, "from": refs[0], "to": refs[-1], **tags},
             "geometry": {"type": "LineString", "coordinates": coords},
         })
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps({"type": "FeatureCollection", "features": features}, separators=(",", ":")), encoding="utf-8")
-    print(f"wrote {OUT} features={len(features)} skipped={skipped} bytes={OUT.stat().st_size}")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps({"type": "FeatureCollection", "features": features}, separators=(",", ":")), encoding="utf-8")
+    print(f"wrote {args.output} features={len(features)} skipped={skipped} bytes={args.output.stat().st_size}")
+    if args.keep_olympic_asset:
+        return
     loop = []
     for feature in features:
         coords = feature["geometry"]["coordinates"]

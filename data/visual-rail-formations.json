@@ -1,0 +1,11 @@
+[
+  {
+    "name": "Illawarra running roads between Eveleigh and Hurstville",
+    "source": "osm-15818340",
+    "alignment": "osm-9802353",
+    "first_way": 1242188206,
+    "first_alignment_way": 704907651,
+    "connector_ways": [1030347830],
+    "last_way": 1083829370
+  }
+]

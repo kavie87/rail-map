@@ -680,7 +680,7 @@ function trainMatches(vehicle) {
     .some((part) => String(part || "").toLowerCase().includes(query));
 }
 
-function buildCatalog(features) {
+function buildCatalog(features, sourceFeatures = []) {
   const overrides = colourOverrides();
   const byCode = new Map();
   for (const feature of features) {
@@ -696,6 +696,18 @@ function buildCatalog(features) {
         official: props.official,
       });
     }
+  }
+  const membership = new Set(features.flatMap((feature) => feature.properties.service_ids || []));
+  for (const {properties: props} of sourceFeatures) {
+    if (!membership.has(props.line) || byCode.has(props.line)) continue;
+    const official = features.find((feature) => feature.properties.service_ids?.includes(props.line)).properties.official;
+    byCode.set(props.line, {
+      code: props.line,
+      group: props.group,
+      name: props.name,
+      official,
+      color: validColour(overrides[props.line]) ? overrides[props.line] : official,
+    });
   }
   return [...byCode.values()].sort((a, b) => {
     const ai = ORDER.indexOf(a.code);
@@ -867,27 +879,39 @@ function offsetExpr() {
   // Centre-to-centre gap stays just wider than the stroke, at every zoom.
   return [
     "interpolate", ["linear"], ["zoom"],
-    8, ["*", ["get", "slot"], 1.8],
-    10, ["*", ["get", "slot"], 2.2],
-    12, ["*", ["get", "slot"], 2.8],
-    14, ["*", ["get", "slot"], 3.6],
-    16, ["*", ["get", "slot"], 4.4],
-    18, ["*", ["get", "slot"], 5.2],
+    8, ["*", ["to-number", ["get", "slot"], 0], 1.8],
+    10, ["*", ["to-number", ["get", "slot"], 0], 2.2],
+    12, ["*", ["to-number", ["get", "slot"], 0], 2.8],
+    14, ["*", ["to-number", ["get", "slot"], 0], 3.6],
+    16, ["*", ["to-number", ["get", "slot"], 0], 4.4],
+    18, ["*", ["to-number", ["get", "slot"], 0], 5.2],
   ];
+}
+
+function hasService(code) {
+  return ["case", ["has", "service_ids"],
+    ["in", "," + code + ",", ["concat", ",", ["to-string", ["get", "routes"]], ","]],
+    ["==", ["get", "line"], code],
+  ];
+}
+
+function includesService(codes) {
+  return codes.length ? ["any", ...codes.map(hasService)] : ["==", ["get", "line"], ""];
 }
 
 function lineFilter() {
   const visible = [...state.lines];
-  if (!visible.length) return ["==", ["get", "line"], ""];
-  // A same-colour partner keeps its own identity. It is drawn only when the
-  // line it shares a lane with has been filtered out, so the two do not stack.
-  return ["all",
-    ["in", ["get", "line"], ["literal", visible]],
-    ["any",
-      ["==", ["coalesce", ["get", "cover"], ""], ""],
-      ["!", ["in", ["get", "cover"], ["literal", visible]]],
+  return ["all", includesService(visible),
+    ["any", ["has", "service_ids"],
+      ["!", ["in", ["coalesce", ["get", "cover"], ""], ["literal", visible]]],
     ],
   ];
+}
+
+function serviceColour() {
+  const preferred = catalog.filter(({code}) => state.lines.has(code));
+  if (!preferred.length) return ["get", "color"];
+  return ["case", ...preferred.flatMap(({code, color}) => [hasService(code), color]), ["get", "color"]];
 }
 
 function lineOpacity() {
@@ -899,7 +923,7 @@ function lineOpacity() {
   if (!query) return 1;
   const matched = catalog.filter(lineMatchesQuery).map((line) => line.code);
   if (!matched.length) return 0.94;
-  return ["case", ["in", ["get", "line"], ["literal", matched]], 1, 0.14];
+  return ["case", includesService(matched), 1, 0.14];
 }
 
 function labelFont() {
@@ -1241,6 +1265,7 @@ function applyMap() {
     map.setFilter(id, id === "lines-dash" ? dashed : solid);
     map.setPaintProperty(id, "line-opacity", id === "lines-casing" ? ["*", 0.28, opacity] : opacity);
     map.setPaintProperty(id, "line-offset", offset);
+    if (id !== "lines-casing") map.setPaintProperty(id, "line-color", serviceColour());
   }
   const data = trainCollection();
   if (map.getSource("trains")) map.getSource("trains").setData(data);
@@ -1278,16 +1303,21 @@ function applyMap() {
   }
 }
 
-function firstLabelId() {
+function overlayLabelId() {
   const layers = map.getStyle().layers || [];
-  const label = layers.find((layer) => layer.type === "symbol");
-  return label ? label.id : undefined;
+  let index = layers.length;
+  while (index > 0 && layers[index - 1].type === "symbol") index -= 1;
+  return layers[index]?.id;
 }
 
 function hideBasemapRail() {
   // Keep yards, sidings and uncovered track visible, without a second black railway.
   for (const layer of map.getStyle().layers || []) {
     if (layer.type !== "line" || !/rail/.test(layer.id)) continue;
+    if (layer.id.endsWith("_rail_hatching")) {
+      map.setLayoutProperty(layer.id, "visibility", "none");
+      continue;
+    }
     try {
       map.setPaintProperty(layer.id, "line-color", "#94a3b8");
       map.setPaintProperty(layer.id, "line-opacity", 0.35);
@@ -1300,7 +1330,7 @@ function hideBasemapRail() {
 function addLayers() {
   if (map.getSource("lines")) return;
   hideBasemapRail();
-  const before = firstLabelId();
+  const before = overlayLabelId();
   if (infrastructure.length) {
     map.addSource("infrastructure", {
       type: "geojson",
@@ -1343,7 +1373,7 @@ function addLayers() {
     layout,
     paint: {
       "line-color": "#070b10",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 2.2, 12, 3.0, 16, 4.2, 18, 5.0],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.8, 12, 2.7, 16, 3.9, 18, 4.6],
       "line-opacity": 0.8,
       "line-offset": offsetExpr(),
     },
@@ -1375,6 +1405,15 @@ function addLayers() {
     },
   }, before);
 
+  // Road names following a line can cover a whole rail stroke on bridges.
+  // Keep point labels, including stations, above the service overlay.
+  for (const layer of map.getStyle().layers) {
+    const placement = layer.layout?.["symbol-placement"];
+    if (layer.type === "symbol" && (placement === "line" || placement === "line-center")) {
+      map.moveLayer(layer.id, "lines-casing");
+    }
+  }
+
   ensureTrainArrow();
   map.addLayer({
     id: "trains-dot",
@@ -1392,11 +1431,11 @@ function addLayers() {
     id: "trains-arrow",
     type: "symbol",
     source: "trains",
-    filter: [">=", ["get", "bearing"], 0],
+    filter: [">=", ["number", ["get", "bearing"], -1], 0],
     layout: {
       "icon-image": "train-arrow",
       "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.85, 12, 1.05, 15, 1.2],
-      "icon-rotate": ["get", "bearing"],
+      "icon-rotate": ["number", ["get", "bearing"], 0],
       "icon-rotation-alignment": "map",
       "icon-pitch-alignment": "map",
       "icon-allow-overlap": true,
@@ -1525,7 +1564,7 @@ function bindMapEvents() {
       : "";
     popup.setLngLat(event.lngLat).setHTML(
       `<div class="pop">
-        <div class="pop-run" style="color:${esc(props.color)}">${esc(props.line)}</div>
+        <div class="pop-run" style="color:${esc(props.color)}">${esc(props.service_ids ? props.routes.replaceAll(",", " / ") : props.line)}</div>
         <div>${esc(props.name)}</div>
         <div class="muted">${esc(props.variant || "")}</div>
         ${detail}
@@ -1546,10 +1585,36 @@ function fit(bounds, maxZoom) {
   map.fitBounds(bounds, { padding, maxZoom, duration: 700 });
 }
 
+function guardNumericComparisons(expression) {
+  if (!Array.isArray(expression)) return expression;
+  const [operator, value, limit] = expression;
+  if (["<", "<=", ">", ">="].includes(operator) && value?.[0] === "get" && typeof limit === "number") {
+    return [operator, ["number", value, operator.startsWith("<") ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER], limit];
+  }
+  if (["all", "any"].includes(operator)) {
+    return [operator, ...expression.slice(1).map(guardNumericComparisons)];
+  }
+  return expression;
+}
+
+function prepareBasemap(_previous, style) {
+  // OpenFreeMap tiles can omit numeric fields used by its style expressions.
+  const layers = style.layers.map((layer) => {
+    const filter = guardNumericComparisons(layer.filter);
+    const updated = filter === layer.filter ? layer : {...layer, filter};
+    if (layer.type !== "fill-extrusion") return updated;
+    const paint = {...layer.paint};
+    for (const key of ["fill-extrusion-base", "fill-extrusion-height"]) {
+      if (paint[key]?.[0] === "get") paint[key] = ["number", paint[key], 0];
+    }
+    return {...updated, paint};
+  });
+  return {...style, layers};
+}
+
 function initMap() {
   map = new maplibregl.Map({
     container: "map",
-    style: STYLES[state.basemap],
     center: [151.05, -33.87],
     zoom: 10,
     hash: true,
@@ -1567,13 +1632,14 @@ function initMap() {
     const message = event && event.error ? event.error.message : "";
     if (message) console.warn(message);
   });
+  map.setStyle(STYLES[state.basemap], {diff: false, transformStyle: prepareBasemap});
 }
 
 function setBasemap(name) {
   state.basemap = name;
   savePrefs();
   if (!mapReady) return;
-  map.setStyle(STYLES[name]);
+  map.setStyle(STYLES[name], {diff: false, transformStyle: prepareBasemap});
   map.once("style.load", () => {
     addLayers();
   });
@@ -1755,11 +1821,13 @@ async function main() {
     return;
   }
   const collection = await response.json();
-  const corridorResponse = await fetch("/corridors.geojson?v=57");
-  if (corridorResponse.ok) {
+  for (const path of ["/service-corridors.geojson", "/corridors.geojson"]) {
+    const corridorResponse = await fetch(path);
+    if (!corridorResponse.ok) continue;
     const corridors = await corridorResponse.json();
-    if (corridors.features && corridors.features.length > 20) {
+    if (corridors.features?.length) {
       lineFeatures = corridors.features;
+      break;
     }
   }
   if (!lineFeatures.length) lineFeatures = displayLines(collection.features || []);
@@ -1782,7 +1850,7 @@ async function main() {
       infrastructure = data.features || [];
     }
   }
-  catalog = buildCatalog(lineFeatures);
+  catalog = buildCatalog(lineFeatures, collection.features || []);
   restoreVisible();
   renderLines();
   initMap();

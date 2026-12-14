@@ -264,7 +264,7 @@ def trace_line(coords, kind, grid):
         options = grid.candidates(point, heading, kind)
         options.append(None)
         choices.append(options)
-    prev_cost = [40.0 if item is None else item["dist"] for item in choices[0]]
+    prev_cost = [40.0 if item is None else item.get("cost", item["dist"]) for item in choices[0]]
     back = []
     for index in range(1, len(choices)):
         current = choices[index]
@@ -273,7 +273,7 @@ def trace_line(coords, kind, grid):
         for cursor, item in enumerate(current):
             best = None
             best_from = 0
-            emission = 40.0 if item is None else item["dist"]
+            emission = 40.0 if item is None else item.get("cost", item["dist"])
             for earlier, previous in enumerate(choices[index - 1]):
                 total = prev_cost[earlier] + transition(previous, item) + emission
                 if best is None or total < best:

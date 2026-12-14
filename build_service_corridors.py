@@ -1,35 +1,478 @@
-"""Conservative first-stage service overlay; preserves every input alignment."""
+"""Generate the visual service network from route shapes and matched railways."""
 import argparse
 import json
+import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from build_corridors import (
+    CLASS_OF, ORDER, bearing, heading_delta, length_of, metres, normal_overlay,
+    parts_of, prepare, profile_dict, split_matched, way_profile,
+)
+from colours import colour_of
+from match_rail import WayGrid, trace_line
+
+ROOT = Path(__file__).resolve().parent
+PROFILE_KEYS = ("rail_usage", "rail_tunnel", "rail_bridge", "rail_layer")
+
+
+@dataclass(frozen=True, order=True)
+class Service:
+    code: str
+    route_id: str
+    variant: str
+    name: str
+    group: str
+    dash: int
+
+    @property
+    def color(self):
+        return colour_of(self.code)
+
+    @classmethod
+    def from_properties(cls, props):
+        code = props["line"]
+        return cls(code, props.get("route_id") or "", props.get("variant") or "",
+                   props.get("name") or code, props.get("group") or "",
+                   int(props.get("dash") == 1))
+
+
+def canonical(coords):
+    # Match the precision of the railway extract and remove zero-length edges.
+    points = []
+    for x, y, *_ in coords:
+        point = (round(x, 6), round(y, 6))
+        if not points or points[-1] != point:
+            points.append(point)
+    points = tuple(points)
+    return min(points, points[::-1])
+
+
+def network(feature):
+    return CLASS_OF.get(feature["properties"]["line"], "metro")
+
+
+def records(data):
+    for feature in data["features"]:
+        props = feature["properties"]
+        code = props["line"]
+        if code not in CLASS_OF and code != "M1":
+            continue
+        if not normal_overlay(code, props.get("variant")):
+            continue
+        service = Service.from_properties(props)
+        profile = tuple(str(props[key]) if props.get(key) is not None else "" for key in PROFILE_KEYS)
+        for part in parts_of(feature["geometry"]):
+            points = canonical(part)
+            if len(points) >= 2:
+                yield (network(feature), profile, props.get("formation") or "",
+                       bool(props.get("loop")), points, service)
+
+
+def parallels(reference, candidate):
+    """Check ordered, bidirectional coverage across an already evidenced formation."""
+    if reference[0] == reference[-1] or candidate[0] == candidate[-1]:
+        return False
+    if metres(reference[0], candidate[-1]) + metres(reference[-1], candidate[0]) < (
+        metres(reference[0], candidate[0]) + metres(reference[-1], candidate[-1])
+    ):
+        candidate = candidate[::-1]
+    if any(metres(a, b) > 24 for a, b in ((reference[0], candidate[0]), (reference[-1], candidate[-1]))):
+        return False
+    first, second = length_of(reference), length_of(candidate)
+    if min(first, second) < 45 or abs(first - second) > max(first, second) * 0.08:
+        return False
+
+    def samples(points, total, count):
+        index = 1
+        distance = 0
+        span = metres(points[0], points[1])
+        for sample in range(count + 1):
+            target = min(total * sample / count, total)
+            while index < len(points) - 1 and distance + span < target:
+                distance += span
+                index += 1
+                span = metres(points[index - 1], points[index])
+            a, b = points[index - 1:index + 1]
+            t = min(1, (target - distance) / span)
+            yield ((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), bearing(a, b))
+
+    count = max(3, math.ceil(max(first, second) / 12))
+    return all(metres(a, b) <= 24 and heading_delta(ha, hb) <= 34
+               for (a, ha), (b, hb) in zip(samples(reference, first, count),
+                                          samples(candidate, second, count)))
+
+
+def align(paths):
+    """Consolidate parallel paths with a shared terminal pair or reviewed formation."""
+    by_anchor = defaultdict(list)
+    remapped = {}
+    degrees = defaultdict(set)
+    for points in paths:
+        for a, b in zip(points, points[1:]):
+            degrees[a].add(b)
+            degrees[b].add(a)
+    for points, formation in sorted(paths.items()):
+        key = (points[0], points[-1])
+        anchors = by_anchor[("formation", formation) if formation else ("terminal", key)]
+        # Replacing a track through any external turnout would detach that
+        # turnout. Keep the original until there is an explicit node mapping.
+        own = set(points[1:-1])
+        external = any(len(degrees[point]) > 2 for point in own)
+        joins_elsewhere = any(len(degrees[point]) > 1 for point in key)
+        for reference in anchors:
+            if (not external and (key == (reference[0], reference[-1]) or not joins_elsewhere)
+                    and parallels(reference, points)):
+                remapped[points] = reference
+                break
+        else:
+            anchors.append(points)
+            remapped[points] = points
+    return remapped
+
+
+def trace_paths(edges):
+    """Orient each maximal unbranched chain, including closed paths."""
+    neighbours = defaultdict(set)
+    for a, b in edges:
+        neighbours[a].add(b)
+        neighbours[b].add(a)
+    remaining = set(edges)
+
+    def walk(start, next_point):
+        points = [start]
+        node = next_point
+        while True:
+            remaining.remove(tuple(sorted((points[-1], node))))
+            points.append(node)
+            if len(neighbours[node]) != 2 or node == start:
+                return points
+            node = next(point for point in neighbours[node] if point != points[-2])
+
+    for start in sorted(neighbours):
+        if len(neighbours[start]) != 2:
+            for end in sorted(neighbours[start]):
+                if tuple(sorted((start, end))) in remaining:
+                    yield walk(start, end)
+    while remaining:
+        yield walk(*min(remaining))
+
+
+def split_collinear(graph):
+    """Insert vertices from overlapping edges on exactly the same surveyed line."""
+    lines = defaultdict(list)
+    for edge in graph:
+        a, b = (tuple(round(axis * 1_000_000) for axis in point) for point in edge)
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        divisor = math.gcd(dx, dy)
+        dx, dy = dx // divisor, dy // divisor
+        lines[dx, dy, dx * a[1] - dy * a[0]].append(edge)
+    result = defaultdict(dict)
+    for edges in lines.values():
+        vertices = sorted({point for edge in edges for point in edge})
+        for a, b in edges:
+            subpath = vertices[bisect_left(vertices, a):bisect_right(vertices, b)]
+            for start, end in zip(subpath, subpath[1:]):
+                for profile, services in graph[a, b].items():
+                    result[start, end].setdefault(profile, set()).update(services)
+    return result
+
+
+def fold_bubbles(graph):
+    """Fold parallel routes between the same two nodes of the assembled graph."""
+    by_terminal = defaultdict(list)
+    for path in trace_paths(graph):
+        points = canonical(path)
+        if points[0] == points[-1]:
+            continue
+        edges = [tuple(sorted(pair)) for pair in zip(points, points[1:])]
+        profiles = {profile for edge in edges for profile in graph[edge]}
+        if len(profiles) != 1:
+            continue
+        profile, = profiles
+        # Membership changes within a branch need an interval mapping. Keep
+        # both tracks when there is no defensible one-to-one mapping yet.
+        services = graph[edges[0]][profile]
+        if any(graph[edge][profile] != services for edge in edges):
+            continue
+        by_terminal[points[0], points[-1], profile].append((points, edges, services))
+    for alternatives in by_terminal.values():
+        kept = []
+        for points, edges, services in sorted(alternatives):
+            for reference, reference_edges in kept:
+                if parallels(reference, points):
+                    for edge in reference_edges:
+                        for membership in graph[edge].values():
+                            membership.update(services)
+                    for edge in edges:
+                        del graph[edge]
+                    break
+            else:
+                kept.append((points, edges))
+    return graph
+
+
+def edge_paths(data):
+    partitions = defaultdict(lambda: defaultdict(set))
+    formations = defaultdict(dict)
+    for kind, profile, formation, loop, points, service in records(data):
+        key = kind, profile, loop
+        partitions[key][points].add(service)
+        if formation:
+            formations[key][points] = min(formation, formations[key].get(points, formation))
+    graphs = defaultdict(lambda: defaultdict(dict))
+    for key, paths in sorted(partitions.items()):
+        kind, profile, loop = key
+        aligned = align({points: formations[key].get(points, "") for points in paths}) if not loop else {}
+        for original, services in sorted(paths.items()):
+            points = aligned.get(original, original)
+            for a, b in zip(points, points[1:]):
+                edge = tuple(sorted((a, b)))
+                graphs[kind, loop][edge].setdefault(profile, set()).update(services)
+    return {key: fold_bubbles(split_collinear(graph)) if not key[1] else graph
+            for key, graph in graphs.items()}
+
+
+def color_key(code):
+    return (ORDER.index(code) if code in ORDER else len(ORDER), code)
+
+
+def emit(graph, loop):
+    for path in trace_paths(graph):
+        path = canonical(path)
+        edges = [graph[tuple(sorted((a, b)))] for a, b in zip(path, path[1:])]
+        codes = {service.code for edge in edges for services in edge.values() for service in services}
+        ranks = {}
+        for code in sorted(codes | {"T4", "T9"}, key=color_key):
+            if code in codes or {"T4": "SCO", "T9": "CCN"}.get(code) in codes:
+                ranks.setdefault(colour_of(code), len(ranks))
+        slots = {color: rank - (len(ranks) - 1) / 2 for color, rank in ranks.items()}
+        active = {}
+        for index, edge in enumerate([*edges, {}]):
+            current = defaultdict(set)
+            for profile, services in edge.items():
+                for service in services:
+                    current[profile, service.color].add(service)
+            for key, (start, services) in list(active.items()):
+                if services == current.get(key):
+                    continue
+                profile, color = key
+                ids = sorted({service.code for service in services}, key=color_key)
+                primary = min(services, key=lambda service: (color_key(service.code), service))
+                properties = {
+                    "line": primary.code, "name": primary.name, "group": primary.group,
+                    "variant": primary.variant, "color": color,
+                    "service_ids": ids, "routes": ",".join(ids),
+                    "route_ids": sorted({service.route_id for service in services if service.route_id}),
+                    "slot": slots[color], "lane": ranks[color], "lanes": len(slots),
+                    "dash": min(service.dash for service in services),
+                    **dict(zip(PROFILE_KEYS, profile)),
+                }
+                if loop:
+                    properties["loop"] = 1
+                yield {"type": "Feature", "properties": properties,
+                       "geometry": {"type": "LineString", "coordinates": path[start:index + 1]}}
+                del active[key]
+            for key, services in sorted(current.items()):
+                active.setdefault(key, (index, services))
 
 
 def build(data):
-    groups = defaultdict(list)
-    for f in data['features']:
-        p = f['properties']
-        coords = tuple(map(tuple, f['geometry']['coordinates']))
-        key = (min(coords, coords[::-1]), p['color'].upper(), p.get('cover', ''), p.get('dash', 0), p.get('group', ''))
-        groups[key].append(f)
-    output = []
-    for (coords, color, cover, dash, group), fs in groups.items():
-        p = dict(fs[0]['properties'])
-        p['service_ids'] = sorted({f['properties']['line'] for f in fs})
-        p['color'] = color
-        # Preserve the chosen feature's orientation and offset; reversing a
-        # line would also reverse the physical meaning of its offset.
-        output.append({'type': 'Feature', 'properties': p, 'geometry': fs[0]['geometry']})
-    return {'type': 'FeatureCollection', 'features': output}
+    features = [feature for (_, loop), graph in sorted(edge_paths(data).items())
+                for feature in emit(graph, loop)]
+    return {"type": "FeatureCollection", "features": features}
 
 
-if __name__ == '__main__':
+def connected_ways(ids, ways):
+    return all(
+        {ways[a]["properties"].get(key) for key in ("from", "to")}
+        & {ways[b]["properties"].get(key) for key in ("from", "to")}
+        - {None}
+        for a, b in zip(ids, ids[1:])
+    )
+
+
+def apply_formation(variants, ways, rule):
+    source = variants[rule["source"]]["ways"]
+    reference = variants[rule["alignment"]]["ways"]
+    first, last = rule["first_way"], rule["last_way"]
+    first_alignment = rule.get("first_alignment_way", first)
+    if first not in source or last not in source or first_alignment not in reference or last not in reference:
+        raise ValueError(f"Lost a railway anchor: {rule['name']}")
+    start, end = source.index(first), source.index(last)
+    ref_start, ref_end = reference.index(first_alignment), reference.index(last)
+    if start >= end or ref_start >= ref_end:
+        raise ValueError(f"Unexpected anchor order: {rule['name']}")
+    original = source[start:end + 1]
+    chosen = reference[ref_start:ref_end + 1]
+    if first_alignment != first:
+        chosen = [first, *rule["connector_ways"], *chosen]
+    if not (set(original + chosen) <= ways.keys()
+            and connected_ways(original, ways) and connected_ways(chosen, ways)):
+        raise ValueError(f"The railway formation is no longer connected: {rule['name']}")
+    variants[rule["source"]]["ways"] = source[:start] + chosen + source[end + 1:]
+
+
+def relation_features(lines, rail, relations, formations=()):
+    by_id = {way["properties"]["id"]: way for way in rail}
+    catalog = {feature["properties"]["line"]: feature["properties"] for feature in lines}
+    relations = {code: [dict(variant) for variant in variants] for code, variants in relations.items()}
+    variants = {variant["route_id"]: variant for paths in relations.values() for variant in paths}
+    direct = {rule[key] for rule in formations for key in ("source", "alignment")}
+    direct_codes = {code for code, paths in relations.items()
+                    if any(variant["route_id"] in direct for variant in paths)}
+    for rule in formations:
+        apply_formation(variants, by_id, rule)
+    result = {}
+    for code, variants in sorted(relations.items()):
+        missing = {way_id for variant in variants for way_id in variant["ways"]} - by_id.keys()
+        if missing:
+            print(f"{code}: {len(missing)} reviewed relation ways missing; using committed service shapes")
+            continue
+        features = []
+        for variant in variants:
+            props = {**catalog.get(code, {}), "line": code, "route_id": variant["route_id"],
+                     "variant": variant["variant"]}
+            rematch = (CLASS_OF.get(code) == "passenger" and code not in direct_codes
+                       and not variant.get("use_surveyed_ways"))
+            if rematch:
+                edges = set()
+                for way_id in variant["ways"]:
+                    points = canonical(by_id[way_id]["geometry"]["coordinates"])
+                    edges.update(tuple(sorted((a, b))) for a, b in zip(points, points[1:]))
+                for path in trace_paths(edges):
+                    features.append({"type": "Feature", "properties": props,
+                                     "geometry": {"type": "LineString", "coordinates": path}})
+            else:
+                for way_id in variant["ways"]:
+                    way = by_id[way_id]
+                    profile = profile_dict(way_profile(way["properties"]))
+                    if code == "T7":
+                        profile["loop"] = 1
+                    features.append({**way, "properties": {**props, **profile}})
+        result[code] = features
+    return result
+
+
+PAIRED_TRACKS = {
+    "airport", "cronulla", "eastern suburbs", "east hills", "east hills main",
+    "east hills local", "illawarra", "illawarra local", "leppington", "main south",
+    "richmond", "shore",
+}
+
+
+def down_track(ref, point):
+    direction, _, track = ref.lower().partition(" ")
+    if direction not in {"up", "down"} or track not in PAIRED_TRACKS:
+        return "", False
+    lon, lat = point
+    if track == "illawarra local" and 151.088 <= lon <= 151.159 and -33.980 <= lat <= -33.927:
+        return "illawarra", False
+    return track, direction == "down"
+
+
+class ServiceWayGrid(WayGrid):
+    """Prefer one running road where railway references identify the formation."""
+
+    def candidates(self, point, heading, kind):
+        options = super().candidates(point, heading, kind)
+        if kind != "passenger" or len(options) < 2:
+            return options
+        nearest = options[0]["way"]["tags"]
+        formation, _ = down_track(nearest.get("ref") or "", point)
+        if not formation:
+            return options
+        preferred = []
+        for option in options:
+            tags = option["way"]["tags"]
+            group, down = down_track(tags.get("ref") or "", point)
+            if down and group == formation and way_profile(tags) == way_profile(nearest) and option["dist"] <= 24:
+                preferred.append({**option, "cost": option["dist"] - 25})
+            else:
+                preferred.append(option)
+        return preferred
+
+
+def match_strokes(strokes, rail):
+    grid = ServiceWayGrid(rail)
+    by_id = {way["id"]: way for way in grid.ways}
+    for index, stroke in enumerate(strokes):
+        if index % 100 == 0:
+            print(f"Matching {index}/{len(strokes)} {stroke['line']}", flush=True)
+        samples, chosen = trace_line(stroke["coords"], stroke["kind"], grid)
+        parts = split_matched(samples, chosen, by_id)
+        if not parts:
+            yield stroke
+        for coords, profile in parts:
+            yield {**stroke, "coords": coords, "profile": profile}
+
+
+def matched_source(data, rail, olympic, relations=None, regional=None, formations=()):
+    reviewed = relation_features(data["features"], rail, relations or {}, formations)
+    inputs = []
+    for feature in data["features"]:
+        props = feature["properties"]
+        if props["line"] in reviewed or (props["line"] == "REG" and regional is not None):
+            continue
+        if props["line"] == "M1":
+            feature = {**feature, "properties": {**props, "line": "M", "overlay_code": "M1"}}
+        inputs.append(feature)
+    # Direct OSM ways already carry a railway profile and keep their nodes.
+    for paths in reviewed.values():
+        inputs.extend(path for path in paths if "rail_usage" not in path["properties"])
+    strokes, _ = prepare(inputs)
+    for stroke in strokes:
+        if stroke["line"] == "T7":
+            stroke["props"] = {**stroke["props"], "name": "Olympic Park"}
+    features = [
+        {"type": "Feature", "properties": {**stroke["props"],
+           "line": stroke["props"].get("overlay_code", stroke["line"]),
+           **stroke.get("profile", {})},
+         "geometry": {"type": "LineString", "coordinates": stroke["coords"]}}
+        for stroke in match_strokes(strokes, rail)
+    ]
+    if regional is not None:
+        features.extend(f for f in regional if f["properties"]["line"] == "REG")
+    for paths in reviewed.values():
+        features.extend(path for path in paths if "rail_usage" in path["properties"])
+    if "T7" in reviewed:
+        return {"type": "FeatureCollection", "features": features}
+    for feature in olympic:
+        tags = feature["properties"]
+        ref = tags.get("ref", "")
+        # Both loop legs and the inner platform road form the continuous
+        # balloon. The outer platform road is a second track over that section.
+        if "Homebush Bay Loop" not in ref and ref != "Inner Platform Road":
+            continue
+        props = {"line": "T7", "group": "Sydney Trains", "name": "Olympic Park",
+                 "variant": "Balloon loop", "loop": 1, **profile_dict(way_profile(tags))}
+        features.append({**feature, "properties": props})
+    return {"type": "FeatureCollection", "features": features}
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('input')
-    parser.add_argument('output')
+    parser.add_argument("--lines", type=Path, default=ROOT / "data/lines.geojson")
+    parser.add_argument("--railways", type=Path, default=ROOT / "data/osm/railways.geojson")
+    parser.add_argument("--olympic", type=Path, default=ROOT / "public/olympic-loop.geojson")
+    parser.add_argument("--relations", type=Path, default=ROOT / "data/visual-rail-relations.json")
+    parser.add_argument("--formations", type=Path, default=ROOT / "data/visual-rail-formations.json")
+    parser.add_argument("--regional-fallback", type=Path, help="reuse the comparison REG geometry when OSM coverage is regional")
+    parser.add_argument("--output", type=Path, default=ROOT / "public/service-corridors.geojson")
     args = parser.parse_args()
-    with open(args.input) as f:
-        data = json.load(f)
-    result = build(data)
-    with open(args.output, 'w') as f:
-        json.dump(result, f, separators=(',', ':'))
-    print(f"{len(data['features'])} -> {len(result['features'])} features")
+    regional = read(args.regional_fallback)["features"] if args.regional_fallback else None
+    source = matched_source(read(args.lines), read(args.railways)["features"],
+                            read(args.olympic)["features"], read(args.relations), regional, read(args.formations))
+    result = build(source)
+    args.output.write_text(json.dumps(result, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
+    print(f"Wrote {len(result['features'])} service features to {args.output}")
+
+
+if __name__ == "__main__":
+    main()
