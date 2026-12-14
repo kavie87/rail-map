@@ -45,5 +45,38 @@
     "source_node": 8744217920,
     "replacement_node": 1576401449,
     "max_metres": 18
+  },
+  {
+    "name": "Homebush\u2013Strathfield passenger formation",
+    "source": "osm-9800345",
+    "alignment": "osm-9806974",
+    "first_way": 1001915595,
+    "last_way": 1083239714,
+    "alignment_from": 147042411,
+    "alignment_through": 1001915604,
+    "max_metres": 55,
+    "display_bundle": true
+  },
+  {
+    "name": "Homebush\u2013Strathfield passenger formation",
+    "source": "osm-9800347",
+    "alignment": "osm-9806974",
+    "first_way": 1001915595,
+    "last_way": 1083239714,
+    "alignment_from": 147042411,
+    "alignment_through": 1001915604,
+    "max_metres": 55,
+    "display_bundle": true
+  },
+  {
+    "name": "Homebush\u2013Strathfield passenger formation",
+    "source": "osm-9775430",
+    "alignment": "osm-9806974",
+    "first_way": 1083239716,
+    "last_way": 1001915598,
+    "alignment_from": 147042411,
+    "alignment_through": 1001915604,
+    "max_metres": 55,
+    "display_bundle": true
   }
 ]

@@ -1942,7 +1942,11 @@ async function main() {
     if (!corridorResponse.ok) continue;
     const corridors = await corridorResponse.json();
     if (corridors.features?.length) {
-      lineFeatures = smoothServiceJoins(corridors.features.map(spreadTownHallTunnels));
+      const packed = corridors.features.map(feature => {
+        const {display_slot: slot} = feature.properties;
+        return Number.isFinite(slot) ? {...feature, properties: {...feature.properties, slot}} : feature;
+      });
+      lineFeatures = smoothServiceJoins(packed.map(spreadTownHallTunnels));
       break;
     }
   }

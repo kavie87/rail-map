@@ -55,7 +55,7 @@ def inspect(data, terminals=()):
         props = feature["properties"]
         codes = service_ids(props)
         profile = tuple(props.get(k, "") for k in PROFILE_KEYS)
-        slot = props.get("slot", 0)
+        slot = props.get("display_slot", props.get("slot", 0))
         coverage.update(codes)
         for part in parts_of(feature["geometry"]):
             points = list(positions(part))
@@ -95,7 +95,8 @@ def inspect(data, terminals=()):
                     issues.append(finding("coincident-same-colour", a, codes, end=b, features=same_colour))
             lanes = defaultdict(list)
             for i, sign in sorted(incidences):
-                slot = features[i]["properties"].get("slot", 0)
+                p = features[i]["properties"]
+                slot = p.get("display_slot", p.get("slot", 0))
                 if isinstance(slot, (int, float)) and math.isfinite(slot):
                     lanes[round(slot * sign, 5)].append(i)
             for ids_in_lane in lanes.values():

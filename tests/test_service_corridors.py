@@ -106,8 +106,10 @@ class ServiceOverlayTests(unittest.TestCase):
         a, b, c, d = (point(i) for i in (0, 100, 200, 300))
         result = overlay(rail("T1", [a, b]), rail("T1", [d, c, b]),
                          rail("T5", [c, b]), rail("BMT", [b, a]))
-        route, = [f for f in result if f["properties"]["line"] == "T1"]
-        self.assertEqual(route["geometry"]["coordinates"], tuple(map(tuple, [a, b, c, d])))
+        pieces = [f["geometry"]["coordinates"] for f in result if f["properties"]["line"] == "T1"]
+        edges = [edge for piece in pieces for edge in zip(piece, piece[1:])]
+        expected = tuple(map(tuple, [a, b, c, d]))
+        self.assertEqual(edges, list(zip(expected, expected[1:])))
         self.assertEqual({f["properties"]["slot"] for f in result}, {-1, 0, 1})
 
     def test_normal_service_exclusions_do_not_mutate_the_source(self):

@@ -72,7 +72,7 @@ def records(data):
                        bool(props.get("loop")), points, service)
 
 
-def parallels(reference, candidate):
+def parallels(reference, candidate, max_metres=24):
     """Check ordered, bidirectional coverage across an already evidenced formation."""
     if reference[0] == reference[-1] or candidate[0] == candidate[-1]:
         return False
@@ -80,7 +80,7 @@ def parallels(reference, candidate):
         metres(reference[0], candidate[0]) + metres(reference[-1], candidate[-1])
     ):
         candidate = candidate[::-1]
-    if any(metres(a, b) > 24 for a, b in ((reference[0], candidate[0]), (reference[-1], candidate[-1]))):
+    if any(metres(a, b) > max_metres for a, b in ((reference[0], candidate[0]), (reference[-1], candidate[-1]))):
         return False
     first, second = length_of(reference), length_of(candidate)
     if min(first, second) < 45 or abs(first - second) > max(first, second) * 0.08:
@@ -101,7 +101,7 @@ def parallels(reference, candidate):
             yield ((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), bearing(a, b))
 
     count = max(3, math.ceil(max(first, second) / 12))
-    return all(metres(a, b) <= 24 and heading_delta(ha, hb) <= 34
+    return all(metres(a, b) <= max_metres and heading_delta(ha, hb) <= 34
                for (a, ha), (b, hb) in zip(samples(reference, first, count),
                                           samples(candidate, second, count)))
 
@@ -306,10 +306,13 @@ def emit(graph, loop):
             for profile, services in edge.items():
                 for service in services:
                     current[profile, service.color].add(service)
-            for key, (start, services) in list(active.items()):
-                if services == current.get(key):
-                    continue
+            present = sorted({color for _, color in current}, key=ranks.__getitem__)
+            local = {color: order - (len(present) - 1) / 2
+                     for order, color in enumerate(present)}
+            for key, (start, services, display_slot) in list(active.items()):
                 profile, color = key
+                if services == current.get(key) and display_slot == local[color]:
+                    continue
                 ids = sorted({service.code for service in services}, key=color_key)
                 primary = min(services, key=lambda service: (color_key(service.code), service))
                 properties = {
@@ -317,7 +320,8 @@ def emit(graph, loop):
                     "variant": primary.variant, "color": color,
                     "service_ids": ids, "routes": ",".join(ids),
                     "route_ids": sorted({service.route_id for service in services if service.route_id}),
-                    "slot": slots[color], "lane": ranks[color], "lanes": len(slots),
+                    "slot": slots[color], "display_slot": display_slot,
+                    "lane": ranks[color], "lanes": len(slots),
                     "dash": min(service.dash for service in services),
                     **dict(zip(PROFILE_KEYS, profile)),
                 }
@@ -327,7 +331,7 @@ def emit(graph, loop):
                        "geometry": {"type": "LineString", "coordinates": path[start:index + 1]}}
                 del active[key]
             for key, services in sorted(current.items()):
-                active.setdefault(key, (index, services))
+                active.setdefault(key, (index, services, local[key[1]]))
 
 
 def build(data):
@@ -415,6 +419,166 @@ def apply_terminal_splice(variants, ways, rule):
     variant["visual_endpoint"] = (prefix[-1], rule["source_node"], after)
 
 
+def ordered_ways(ids, ways):
+    """Return surveyed node order and coordinates for a connected way sequence."""
+    def ends(i):
+        props = ways[i]["properties"]
+        return props["from"], props["to"]
+    if len(ids) < 2:
+        # Both orderings are considered when choosing a corresponding road.
+        root = ends(ids[0])[0]
+    else:
+        shared = set(ends(ids[0])) & set(ends(ids[1]))
+        if len(shared) != 1:
+            return None
+        root = next(node for node in ends(ids[0]) if node not in shared)
+    nodes = [root]
+    paths = []
+    for i in ids:
+        a, b = ends(i)
+        coords = ways[i]["geometry"]["coordinates"]
+        if nodes[-1] == a:
+            paths.append(coords)
+            nodes.append(b)
+        elif nodes[-1] == b:
+            paths.append(coords[::-1])
+            nodes.append(a)
+        else:
+            return None
+    return nodes, paths
+
+
+def apply_display_bundle(variants, ways, rule):
+    """Use a documented common formation for display, retaining all services."""
+    source = variants[rule["source"]]
+    route = source["ways"]
+    start = route.index(rule["first_way"])
+    stop = route.index(rule["last_way"], start) + 1
+    reference = variants[rule["alignment"]]["ways"]
+    first = reference.index(rule["alignment_from"])
+    last = reference.index(rule["alignment_through"], first) + 1
+    chosen = reference[first:last]
+    native = ordered_ways(route[start:stop], ways)
+    shared = ordered_ways(chosen, ways)
+    if not native or not shared or start == 0 or stop == len(route):
+        raise ValueError(f"Invalid bundle boundaries: {rule['name']}")
+    native_nodes, native_paths = native
+    shared_nodes, shared_paths = shared
+
+    def path_of(paths):
+        return [point for path in paths for point in path[:-1]] + [paths[-1][-1]]
+
+    original, common = path_of(native_paths), path_of(shared_paths)
+    if metres(original[0], common[-1]) < metres(original[0], common[0]):
+        chosen = chosen[::-1]
+        common = common[::-1]
+    layers = [way_profile(ways[i]["properties"]) for i in route[start:stop] + chosen]
+    if (any(profile[1] == "yes" or profile[3] not in {"0", "1"} for profile in layers)
+            or not parallels(common, original, rule["max_metres"])):
+        raise ValueError(f"Reviewed bundle no longer follows the same formation: {rule['name']}")
+    source["ways"] = route[:start] + chosen + route[stop:]
+    source["bundle_endpoints"] = {(route[start-1], native_nodes[0]): common[0],
+                                  (route[stop], native_nodes[-1]): common[-1]}
+
+
+def pair_running_roads(relations, ways, direct_codes):
+    """Use a common display road only for surveyed Up/Down counterparts.
+
+    Identical operating references, operator, grade, continuous coverage,
+    two corresponding ends, and no displayed intermediate turnout are all
+    required. A near crossing is not evidence of a shared railway formation.
+    """
+    def tag(i):
+        props = ways[i]["properties"]
+        direction, _, name = (props.get("ref") or "").lower().partition(" ")
+        if direction not in {"up", "down"} or not name or props.get("service"):
+            return None
+        return (direction, name, props.get("operator"), props.get("railway"), way_profile(props))
+
+    def groups(ids):
+        start = 0
+        while start < len(ids):
+            end = start + 1
+            key = tag(ids[start])
+            while end < len(ids) and tag(ids[end]) == key:
+                end += 1
+            yield start, end, key
+            start = end
+
+    eligible = [v for code, variants in relations.items() for v in variants
+                if code not in {"T7", "FR"} and
+                (code in direct_codes or v.get("use_surveyed_ways")) and
+                not v.get("visual_endpoint") and not v.get("bundle_endpoints") and set(v["ways"]) <= ways.keys()]
+    used = defaultdict(set)
+    for variants in relations.values():
+        for v in variants:
+            for i in v["ways"]:
+                if i in ways:
+                    props = ways[i]["properties"]
+                    used[props["from"]].add(i)
+                    used[props["to"]].add(i)
+    references = defaultdict(dict)
+    for v in eligible:
+        ids = v["ways"]
+        for start, end, key in groups(ids):
+            if key and key[0] == "down":
+                route = tuple(ids[start:end])
+                order = ordered_ways(route, ways)
+                if order:
+                    references[key[1:]][route] = order
+    endpoint_moves = {}
+    for v in eligible:
+        ids = v["ways"]
+        sections = []
+        for start, end, key in groups(ids):
+            if not key or key[0] != "up":
+                sections.extend(ids[start:end])
+                continue
+            source = tuple(ids[start:end])
+            order = ordered_ways(source, ways)
+            if not order:
+                sections.extend(source)
+                continue
+            src_nodes, src_paths = order
+            # Do not replace a road through a connection to another visible
+            # formation. Keep end-node changes shared by every visual caller.
+            if any(used[node] - set(source) for node in src_nodes[1:-1]):
+                sections.extend(source)
+                continue
+            src = [point for path in src_paths for point in path[:-1]] + [src_paths[-1][-1]]
+            best = None
+            for road, (nodes, paths) in references[key[1:]].items():
+                coords = [path[0] for path in paths] + [paths[-1][-1]]
+                starts = [i for i, p in enumerate(coords) if metres(src[0], p) <= 9]
+                ends = [i for i, p in enumerate(coords) if metres(src[-1], p) <= 9]
+                for left in starts:
+                    for right in ends:
+                        if left == right:
+                            continue
+                        lo, hi = sorted((left, right))
+                        ref = [point for path in paths[lo:hi] for point in path[:-1]] + [paths[hi-1][-1]]
+                        if left > right:
+                            ref.reverse()
+                        if not parallels(src, ref):
+                            continue
+                        moves = {src_nodes[0]: tuple(ref[0]), src_nodes[-1]: tuple(ref[-1])}
+                        if any(node in endpoint_moves and endpoint_moves[node] != point
+                               for node, point in moves.items()):
+                            continue
+                        distance = metres(src[0], ref[0]) + metres(src[-1], ref[-1])
+                        matched = road[lo:hi] if left < right else road[lo:hi][::-1]
+                        candidate = (distance, matched, moves)
+                        if best is None or candidate[:2] < best[:2]:
+                            best = candidate
+            if best is None:
+                sections.extend(source)
+            else:
+                sections.extend(best[1])
+                endpoint_moves.update(best[2])
+        v["ways"] = sections
+    return endpoint_moves
+
+
 def relation_features(lines, rail, relations, formations=()):
     by_id = {way["properties"]["id"]: way for way in rail}
     catalog = {feature["properties"]["line"]: feature["properties"] for feature in lines}
@@ -424,10 +588,13 @@ def relation_features(lines, rail, relations, formations=()):
     direct_codes = {code for code, paths in relations.items()
                     if any(variant["route_id"] in direct for variant in paths)}
     for rule in formations:
-        if "keep_through" in rule:
+        if rule.get("display_bundle"):
+            apply_display_bundle(variants, by_id, rule)
+        elif "keep_through" in rule:
             apply_terminal_splice(variants, by_id, rule)
         else:
             apply_formation(variants, by_id, rule)
+    paired_nodes = pair_running_roads(relations, by_id, direct_codes)
     result = {}
     for code, variants in sorted(relations.items()):
         missing = {way_id for variant in variants for way_id in variant["ways"]} - by_id.keys()
@@ -456,11 +623,17 @@ def relation_features(lines, rail, relations, formations=()):
                         profile["loop"] = 1
                     endpoint = variant.get("visual_endpoint")
                     geometry = way["geometry"]
-                    if endpoint and endpoint[0] == way_id:
-                        points = list(geometry["coordinates"])
-                        index = 0 if way["properties"]["from"] == endpoint[1] else -1
-                        points[index] = endpoint[2]
-                        geometry = {**geometry, "coordinates": points}
+                    points = list(geometry["coordinates"])
+                    for label, index in (("from", 0), ("to", -1)):
+                        node = way["properties"][label]
+                        if node in paired_nodes:
+                            points[index] = paired_nodes[node]
+                        bundle = variant.get("bundle_endpoints", {}).get((way_id, node))
+                        if bundle:
+                            points[index] = bundle
+                        if endpoint and endpoint[:2] == (way_id, node):
+                            points[index] = endpoint[2]
+                    geometry = {**geometry, "coordinates": points}
                     features.append({**way, "geometry": geometry, "properties": {**props, **profile}})
         result[code] = features
     return result
