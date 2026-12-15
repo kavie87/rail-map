@@ -104,6 +104,28 @@ def inspect(data, terminals=()):
                     codes = {code for i in ids_in_lane for code in service_ids(features[i]["properties"])}
                     issues.append(finding("shared-edge-lane-collision", a, codes, end=b, features=ids_in_lane))
 
+    # Look across feature boundaries as well as within a feature. A short
+    # diagonal followed by an opposite turn is a candidate lateral jump.
+    for code, graph in sorted(graphs.items()):
+        for a, neighbours in sorted(graph.items()):
+            if len(neighbours) != 2:
+                continue
+            for b in sorted(neighbours):
+                if a >= b or len(graph[b]) != 2:
+                    continue
+                distance = math.dist(metres_xy(a), metres_xy(b))
+                if not 1 < distance <= 60:
+                    continue
+                before, = neighbours - {b}
+                after, = graph[b] - {a}
+                entry, diagonal, exit = bearing(before, a), bearing(a, b), bearing(b, after)
+                first = (diagonal - entry + 180) % 360 - 180
+                last = (exit - diagonal + 180) % 360 - 180
+                if min(abs(first), abs(last)) >= 25 and first * last < 0 and heading_delta(entry, exit) <= 20:
+                    issues.append(finding("short-lateral-jump-candidate", a, [code], end=b,
+                                          length_metres=round(distance, 2),
+                                          turns_degrees=[round(first, 1), round(last, 1)]))
+
     continuing = defaultdict(list)
     for (code, node), entries in sorted(ends.items()):
         for (a, slot_a, left), (b, slot_b, right) in combinations(entries, 2):
@@ -112,9 +134,11 @@ def inspect(data, terminals=()):
             direction = bearing(node, b)
             first, last = -slot_a, slot_b
             if direction >= 180:
-                direction -= 180
                 first, last = -last, -first
-            continuing[node].append((code, direction, first, last, left, right))
+                incoming, outgoing = b, a
+            else:
+                incoming, outgoing = a, b
+            continuing[node].append((code, first, last, left, right, incoming, outgoing))
             shift = abs(slot_a + slot_b)
             if shift >= 0.49:
                 issues.append(finding("through-lane-step", node, [code], slot_step=round(shift, 3),
@@ -122,9 +146,9 @@ def inspect(data, terminals=()):
 
     for node, entries in continuing.items():
         for a, b in combinations(entries, 2):
-            code_a, direction_a, entry_a, exit_a, left_a, right_a = a
-            code_b, direction_b, entry_b, exit_b, left_b, right_b = b
-            if code_a == code_b or abs(direction_a - direction_b) > 15:
+            code_a, entry_a, exit_a, left_a, right_a, incoming_a, outgoing_a = a
+            code_b, entry_b, exit_b, left_b, right_b, incoming_b, outgoing_b = b
+            if code_a == code_b or (incoming_a, outgoing_a) != (incoming_b, outgoing_b):
                 continue
             if (entry_a - entry_b) * (exit_a - exit_b) < 0:
                 issues.append(finding("lane-order-reversal", node, [code_a, code_b],

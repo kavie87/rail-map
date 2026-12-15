@@ -929,17 +929,37 @@ function smoothServiceJoins(features) {
         signedSlot: properties.slot * (end ? -1 : 1)});
     }
   }
-  for (const pair of junctions.values()) {
-    if (pair.length !== 2) continue;
-    const [a, b] = pair;
-    if (a.feature === b.feature || a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] > -0.9) continue;
-    const idsA = a.feature.properties.service_ids || [a.feature.properties.line];
-    const idsB = b.feature.properties.service_ids || [b.feature.properties.line];
-    if (!idsA.some(code => idsB.includes(code)) || Math.abs(a.signedSlot + b.signedSlot) < 0.24) continue;
-    const target = (a.signedSlot - b.signedSlot) / 2;
-    for (const [item, signed] of [[a, target], [b, -target]]) {
-      if (!ramps.has(item.feature)) ramps.set(item.feature, []);
-      ramps.get(item.feature)[item.end] = signed * (item.end ? -1 : 1);
+  const dot = (a, b) => a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1];
+  const services = item => item.feature.properties.service_ids || [item.feature.properties.line];
+  const routes = item => item.feature.properties.route_ids || [];
+  const shares = (a, b, values) => values(a).some(value => values(b).includes(value));
+  const connect = (item, signed) => {
+    if (!ramps.has(item.feature)) ramps.set(item.feature, []);
+    ramps.get(item.feature)[item.end] = signed * (item.end ? -1 : 1);
+  };
+  for (const junction of junctions.values()) {
+    if (junction.length === 2) {
+      const [a, b] = junction;
+      if (a.feature === b.feature || dot(a, b) > -0.9 || !shares(a, b, services)
+          || Math.abs(a.signedSlot + b.signedSlot) < 0.24) continue;
+      const target = (a.signedSlot - b.signedSlot) / 2;
+      connect(a, target);
+      connect(b, -target);
+      continue;
+    }
+    // Keep the established trunk in place when another route diverges from it.
+    const trunks = junction.flatMap((a, i) => junction.slice(i + 1)
+      .filter(b => a.feature !== b.feature && dot(a, b) <= -0.9
+        && Math.abs(a.signedSlot + b.signedSlot) < 0.01 && shares(a, b, routes))
+      .map(b => [a, b]));
+    if (trunks.length !== 1) continue;
+    const [a, b] = trunks[0];
+    for (const branch of junction) {
+      if (branch === a || branch === b) continue;
+      const matches = [a, b].filter(trunk => dot(trunk, branch) <= -0.9
+        && shares(trunk, branch, routes)
+        && Math.abs(trunk.signedSlot + branch.signedSlot) >= 0.24);
+      if (matches.length === 1) connect(branch, -matches[0].signedSlot);
     }
   }
   return features.flatMap(feature => {

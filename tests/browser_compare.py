@@ -5,6 +5,10 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 LOCATIONS = {
+    "redfern-reversal": (151.198713, -33.891758),
+    "light-rail-reversal": (151.205308, -33.879699),
+    "granville-south": (151.007147, -33.825184),
+    "burwood": (151.1038, -33.8771), "homebush": (151.0862, -33.8678),
     "flemington": (151.0695, -33.8641), "strathfield": (151.0935, -33.8717),
     "seven-hills": (150.9359, -33.7758), "blacktown": (150.9083, -33.7686),
     "emu-plains": (150.6728, -33.7460), "bathurst": (149.5827, -33.4266),
@@ -30,8 +34,8 @@ HIGH_ZOOM = {"flemington", "strathfield", "blacktown", "cronulla", "campbelltown
 async def verify_slot_ramp(page):
     result = await page.evaluate("""() => {
         const end = [151, -34];
-        const make = (points, slot, color = "#F99D1C") => ({
-            properties: {line: "T1", color, slot},
+        const make = (points, slot, route_ids = []) => ({
+            properties: {line: "T1", color: "#F99D1C", slot, route_ids},
             geometry: {type: "LineString", coordinates: points}
         });
         const a = make([[150.998, -34], end], 0);
@@ -40,9 +44,15 @@ async def verify_slot_ramp(page):
         const joins = ramps.filter(f => f.geometry.coordinates[0] === end ||
             f.geometry.coordinates[f.geometry.coordinates.length - 1] === end);
         const crossing = make([end, [151, -33.998]], 1);
-        return [joins.map(f => f.properties.slot), smoothServiceJoins([a, crossing]).length];
+        const trunk = make(a.geometry.coordinates, 0.5, ["trunk", "branch"]);
+        const onward = make(b.geometry.coordinates, 0.5, ["trunk"]);
+        const branch = make([end, [151.002, -33.9998]], 0, ["branch"]);
+        const fork = smoothServiceJoins([trunk, onward, branch]);
+        const join = fork.find(f => f.geometry.coordinates[0] === end && f.properties.route_ids[0] === "branch");
+        return [joins.map(f => f.properties.slot), smoothServiceJoins([a, crossing]).length,
+            fork.includes(trunk) && fork.includes(onward), join.properties.slot];
     }""")
-    if result != [[0.5, 0.5], 2]:
+    if result != [[0.5, 0.5], 2, True, 0.5]:
         raise AssertionError(f"Unexpected lane transition: {result}")
     print("Verified a shared endpoint uses the same lane slot on both sides.", flush=True)
 
@@ -84,7 +94,21 @@ async def verify_shared_filter(page):
     print("Verified T4/SCO selection and dark basemap reload.", flush=True)
 
 
-async def run(phase, destination, url, baseline, sites):
+async def route_local_files(page, url):
+    public = Path(__file__).resolve().parents[1] / "public"
+
+    async def static(route):
+        path = route.request.url.removeprefix(url).split("?", 1)[0] or "index.html"
+        file = public.parent / "data/lines.geojson" if path == "lines.geojson" else public / path
+        if file.is_file():
+            await route.fulfill(path=file)
+        else:
+            await route.fulfill(status=404, json={})
+
+    await page.route(f"{url}**", static)
+
+
+async def run(phase, destination, url, baseline, sites, neutral=False):
     destination.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(channel="chrome", args=["--enable-unsafe-swiftshader"])
@@ -98,6 +122,8 @@ async def run(phase, destination, url, baseline, sites):
                 js = subprocess.check_output(
                     ["git", "show", f"{baseline}:public/app.js"], encoding="utf-8"
                 )
+            elif neutral:
+                js = (Path(__file__).resolve().parents[1] / "public/app.js").read_text(encoding="utf-8")
             else:
                 response = await route.fetch()
                 js = await response.text()
@@ -105,11 +131,18 @@ async def run(phase, destination, url, baseline, sites):
                             'window.auditMap = map;\n  map.addControl(new maplibregl.NavigationControl')
             await route.fulfill(body=js, content_type="application/javascript")
 
+        if neutral:
+            await route_local_files(page, url)
         await page.route("**/app.js?*", instrument)
         if phase == "before" and baseline != "c38e1466fd3ba757ff5cbb946d64a2bd5c603b6e":
             data = subprocess.check_output(["git", "show", f"{baseline}:public/service-corridors.geojson"])
             await page.route("**/service-corridors.geojson", lambda route: route.fulfill(
                 body=data, content_type="application/geo+json"))
+        if neutral:
+            style = {"version": 8, "sources": {}, "layers": [
+                {"id": "canvas", "type": "background", "paint": {"background-color": "#f1ede6"}}
+            ]}
+            await page.route("**/styles/*", lambda route: route.fulfill(json=style))
         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         await page.wait_for_function("window.auditMap?.getLayer('lines-color')", timeout=45000)
         print(await page.evaluate("""() => {
@@ -126,7 +159,7 @@ async def run(phase, destination, url, baseline, sites):
         }"""), flush=True)
         for name in sites:
             lon, lat = LOCATIONS[name]
-            zoom_levels = (13, 16, 18) if name in HIGH_ZOOM else (13, 16)
+            zoom_levels = (15, 16, 17, 18) if name in {"burwood", "homebush", "granville-south", "redfern-reversal", "light-rail-reversal"} else ((13, 16, 18) if name in HIGH_ZOOM else (13, 16))
             for zoom in zoom_levels:
                 await page.evaluate("""([lon, lat, zoom]) => {
                     window.auditMap.jumpTo({center: [lon, lat], zoom});
@@ -144,7 +177,8 @@ async def run(phase, destination, url, baseline, sites):
         if phase == "after":
             await verify_gold_filter(page)
             await verify_slot_ramp(page)
-            await verify_shared_filter(page)
+            if not neutral:
+                await verify_shared_filter(page)
         print("Browser warnings:", *sorted(warnings), sep="\n", flush=True)
         await browser.close()
 
@@ -155,5 +189,6 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", default="c38e1466fd3ba757ff5cbb946d64a2bd5c603b6e")
     parser.add_argument("--url", default="http://127.0.0.1:18787/")
     parser.add_argument("--site", choices=LOCATIONS, action="append")
+    parser.add_argument("--neutral", action="store_true")
     args = parser.parse_args()
-    asyncio.run(run(args.phase, args.destination, args.url, args.baseline, args.site or LOCATIONS))
+    asyncio.run(run(args.phase, args.destination, args.url, args.baseline, args.site or LOCATIONS, args.neutral))

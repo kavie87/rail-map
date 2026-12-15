@@ -290,8 +290,49 @@ def granville_continuations(graph):
     return through
 
 
+def bundle_continuations(graph):
+    """Carry a common direction through an unambiguous shared railway junction."""
+    through = granville_continuations(graph)
+    incident = defaultdict(dict)
+    for (a, b), profiles in graph.items():
+        for node, other in ((a, b), (b, a)):
+            incident[node][other] = profiles
+    for node, roads in incident.items():
+        if len(roads) < 3:
+            continue
+        candidates = defaultdict(list)
+        for a, b in combinations(sorted(roads), 2):
+            if (a, node) in through or (b, node) in through:
+                continue
+            turn = heading_delta(bearing(a, node), bearing(node, b))
+            if turn > 27:
+                continue
+            shared = set()
+            profiles_a, profiles_b = roads[a], roads[b]
+            pairs = [(profiles_a[profile], profiles_b[profile])
+                     for profile in profiles_a.keys() & profiles_b.keys()]
+            if not pairs and len(profiles_a) == len(profiles_b) == 1:
+                # A surveyed route can continue across a layer boundary.
+                # Keep the two edge profiles intact and carry only the direction.
+                pairs = [(next(iter(profiles_a.values())), next(iter(profiles_b.values())))]
+            for first, second in pairs:
+                gold = all({"T1", "BMT"} <= {service.code for service in side}
+                           for side in (first, second))
+                shared.update(colour_of("T1") if gold and service.code == "BMT" else service.color
+                              for service in first & second)
+            if len(shared) >= 2:
+                candidates[a].append(b)
+                candidates[b].append(a)
+        for a, options in candidates.items():
+            if len(options) == 1:
+                b, = options
+                if candidates[b] == [a]:
+                    through[a, node] = b
+    return through
+
+
 def emit(graph, loop):
-    for path in trace_paths(graph, {} if loop else granville_continuations(graph)):
+    for path in trace_paths(graph, {} if loop else bundle_continuations(graph)):
         path = canonical(path)
         edges = [graph[tuple(sorted((a, b)))] for a, b in zip(path, path[1:])]
         sections = []
@@ -304,8 +345,14 @@ def emit(graph, loop):
                     current[profile, color].add(service)
             sections.append(current)
         drawable = {color for section in sections for _, color in section}
+        shared_gold_on_path = any({"T1", "BMT"} <= {service.code for service in services}
+                                  for section in sections for services in section.values())
+        order = sorted(ORDER, key=color_key)
+        if shared_gold_on_path:
+            order.remove("BMT")
+            order.insert(order.index("T1") + 1, "BMT")
         ranks = {}
-        for code in sorted(ORDER, key=color_key):
+        for code in order:
             color = colour_of(code)
             if color in drawable:
                 ranks.setdefault(color, len(ranks))
@@ -423,6 +470,9 @@ def apply_terminal_splice(variants, ways, rule):
             or metres(before, after) > rule["max_metres"]
             or way_profile(ways[variant["ways"][boundary]]["properties"]) != way_profile(target["properties"])):
         raise ValueError(f"Invalid surveyed splice: {rule['name']}")
+    if resume and not preserves_bundle_order(before, after, arrival):
+        print(f"{rule['name']}: retaining surveyed alignment at unsafe through splice {after}")
+        return
     # Adjust the approach endpoint in this display variant only. The common
     # track and the original OSM and live routing inputs keep their vertices.
     variant["ways"] = prefix + suffix + resume
@@ -458,6 +508,15 @@ def ordered_ways(ids, ways):
     return nodes, paths
 
 
+def preserves_bundle_order(native, common, approach):
+    """Reject joins that swing across the formation in a short approach."""
+    if native == common:
+        return True
+    if approach == native or approach == common:
+        return False
+    return heading_delta(bearing(approach, native), bearing(approach, common)) <= 12
+
+
 def apply_display_bundle(variants, ways, rule):
     """Use a documented common formation for display, retaining all services."""
     source = variants[rule["source"]]
@@ -486,6 +545,17 @@ def apply_display_bundle(variants, ways, rule):
     if (any(profile[1] == "yes" or profile[3] not in {"0", "1"} for profile in layers)
             or not parallels(common, original, rule["max_metres"])):
         raise ValueError(f"Reviewed bundle no longer follows the same formation: {rule['name']}")
+    boundaries = ((route[start - 1], native_nodes[0], common[0]),
+                  (route[stop], native_nodes[-1], common[-1]))
+    for way_id, node, target in boundaries:
+        way = ways[way_id]
+        points = way["geometry"]["coordinates"]
+        if way["properties"]["from"] != node:
+            points = points[::-1]
+        if not preserves_bundle_order(points[0], target, points[1]):
+            print(f"{rule['name']} ({rule['source']}): retaining surveyed alignment "
+                  f"at unsafe bundle approach {target}")
+            return
     source["ways"] = route[:start] + chosen + route[stop:]
     source["bundle_endpoints"] = {(route[start-1], native_nodes[0]): common[0],
                                   (route[stop], native_nodes[-1]): common[-1]}
@@ -702,6 +772,102 @@ def match_strokes(strokes, rail):
             yield {**stroke, "coords": coords, "profile": profile}
 
 
+def reconcile_regional_survey(regional, surveyed):
+    """Resolve small coordinate differences in the legacy regional overlay."""
+    grid = defaultdict(set)
+    edges = defaultdict(set)
+    for feature in surveyed:
+        props = feature["properties"]
+        if CLASS_OF.get(props["line"]) != "passenger" or "rail_usage" not in props:
+            continue
+        points = canonical(feature["geometry"]["coordinates"])
+        profile = tuple(props.get(key, "") for key in PROFILE_KEYS)
+        for point in points:
+            grid[tuple(math.floor(axis * 100_000) for axis in point)].add(point)
+        for a, b in zip(points, points[1:]):
+            edges[tuple(sorted((a, b)))].add(profile)
+
+    def nearby(point):
+        x, y = (math.floor(axis * 100_000) for axis in point)
+        return {other for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                for other in grid.get((x + dx, y + dy), ()) if metres(point, other) <= 0.65}
+
+    legacy = []
+    for feature in regional:
+        props = feature["properties"]
+        if props["line"] != "REG":
+            continue
+        if any(props.get(key) for key in PROFILE_KEYS):
+            yield feature
+        else:
+            legacy.append((feature, canonical(feature["geometry"]["coordinates"])))
+    nearby_points = {point: nearby(point) for point in {p for _, path in legacy for p in path}}
+    legacy_graph = defaultdict(set)
+    for feature, points in legacy:
+        service = Service.from_properties(feature["properties"])
+        for a, b in zip(points, points[1:]):
+            legacy_graph[service].add(tuple(sorted((a, b))))
+    matched = {}
+    proposals = defaultdict(set)
+
+    def match_edge(a, b):
+        candidates = [(x, y, profile) for x in nearby_points[a] for y in nearby_points[b]
+                      if x != y and heading_delta(bearing(a, b), bearing(x, y)) <= 15
+                      for profile in edges.get(tuple(sorted((x, y))), ())]
+        return candidates[0] if len(candidates) == 1 else None
+
+    for service, graph in legacy_graph.items():
+        for path in trace_paths(graph):
+            anchors = [i for i, point in enumerate(path) if nearby_points[point]]
+            for left, right in zip(anchors, anchors[1:]):
+                a, b = path[left], path[right]
+                match = match_edge(a, b)
+                if not match:
+                    continue
+                x, y, profile = match
+                # Bridge rounding differences across multiple legacy pieces only
+                # when all of their vertices lie on this one surveyed edge.
+                dx, dy = y[0] - x[0], y[1] - x[1]
+                square = dx * dx + dy * dy
+                last = 0
+                for u, v in path[left + 1:right]:
+                    t = ((u - x[0]) * dx + (v - x[1]) * dy) / square
+                    if not last < t < 1 or metres((u, v), (x[0] + t * dx, x[1] + t * dy)) > 0.65:
+                        break
+                    last = t
+                else:
+                    span = [tuple(sorted(edge)) for edge in zip(path[left:right], path[left + 1:right + 1])]
+                    matched[service, span[0]] = a, b, x, y, profile, span[1:]
+                    proposals[a].add(x)
+                    proposals[b].add(y)
+    moves = {point: next(iter(options)) for point, options in proposals.items() if len(options) == 1}
+    confirmed = {}
+    suppressed = defaultdict(set)
+    for (service, key), (start, end, x, y, profile, remainder) in matched.items():
+        if moves.get(start) == x and moves.get(end) == y:
+            confirmed[service, key] = x, y, profile
+            suppressed[service].update(remainder)
+    for feature, points in legacy:
+        service = Service.from_properties(feature["properties"])
+        paths = []
+        for a, b in zip(points, points[1:]):
+            key = tuple(sorted((a, b)))
+            match = confirmed.get((service, key))
+            if match:
+                x, y, profile = match
+            elif key in suppressed[service]:
+                continue
+            else:
+                x, y, profile = moves.get(a, a), moves.get(b, b), ()
+            if paths and paths[-1][0] == profile and paths[-1][1][-1] == x:
+                paths[-1][1].append(y)
+            else:
+                paths.append((profile, [x, y]))
+        for profile, path in paths:
+            yield {**feature, "properties": {**feature["properties"], **dict(zip(PROFILE_KEYS, profile))},
+                   "geometry": {"type": "LineString", "coordinates": path}}
+
+
 def matched_source(data, rail, olympic, relations=None, regional=None, formations=()):
     reviewed = relation_features(data["features"], rail, relations or {}, formations)
     inputs = []
@@ -726,10 +892,10 @@ def matched_source(data, rail, olympic, relations=None, regional=None, formation
          "geometry": {"type": "LineString", "coordinates": stroke["coords"]}}
         for stroke in match_strokes(strokes, rail)
     ]
-    if regional is not None:
-        features.extend(f for f in regional if f["properties"]["line"] == "REG")
     for paths in reviewed.values():
         features.extend(path for path in paths if "rail_usage" in path["properties"])
+    if regional is not None:
+        features.extend(reconcile_regional_survey(regional, features))
     if "T7" in reviewed:
         return {"type": "FeatureCollection", "features": features}
     for feature in olympic:

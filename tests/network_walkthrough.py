@@ -7,6 +7,8 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+from browser_compare import route_local_files
+
 VIEW = {"width": 1280, "height": 800}
 STEP_X, STEP_Y = 500, 510
 RADIUS = 256 / math.pi
@@ -47,9 +49,24 @@ async def capture(args):
         feature["properties"]["audit_feature"] = i
     args.destination.mkdir(parents=True, exist_ok=True)
     jobs = []
+    points = {}
+    kinds = set(args.finding_kind or (
+        "through-lane-step", "lane-order-reversal", "short-lateral-jump-candidate"
+    ))
+    for audit in args.transitions or []:
+        for finding in json.loads(audit.read_bytes())["findings"]:
+            if finding["kind"] in kinds:
+                points.setdefault(tuple(finding["coordinates"]), [])
+                if audit == args.transitions[-1]:
+                    points[tuple(finding["coordinates"])].extend(finding.get("features", ()))
     for zoom in args.zoom:
-        for key, ids in sorted(plan(data["features"], zoom, set(args.feature) if args.feature else None).items()):
-            jobs.append((zoom, key, ids))
+        if points:
+            for index, (center, ids) in enumerate(sorted(points.items())):
+                jobs.append((zoom, f"transition-{index:03}", center, ids))
+        else:
+            for (x, y), ids in sorted(plan(data["features"], zoom, set(args.feature) if args.feature else None).items()):
+                center = unproject((x + 0.5) * STEP_X, (y + 0.5) * STEP_Y, zoom)
+                jobs.append((zoom, f"{x}-{y}", center, ids))
     print(f"Planned {len(jobs)} captures", flush=True)
 
     async with async_playwright() as playwright:
@@ -61,9 +78,15 @@ async def capture(args):
 
         async def worker():
             page = await browser.new_page(viewport=VIEW)
+            if args.local:
+                await route_local_files(page, args.url)
+
             async def app(route):
-                response = await route.fetch()
-                js = (await response.text()).replace("map.addControl(new maplibregl.NavigationControl",
+                if args.local:
+                    js = (Path(__file__).resolve().parents[1] / "public/app.js").read_text(encoding="utf-8")
+                else:
+                    js = await (await route.fetch()).text()
+                js = js.replace("map.addControl(new maplibregl.NavigationControl",
                     "window.auditMap = map; map.addControl(new maplibregl.NavigationControl")
                 await route.fulfill(body=js, content_type="application/javascript")
 
@@ -78,8 +101,7 @@ async def capture(args):
             await page.wait_for_function("window.auditMap?.getLayer('lines-color')", timeout=45000)
             await page.evaluate("() => {state.lines = new Set(catalog.map(entry => entry.code)); applyMap(); map.setPadding({left:0});}")
             while not work.empty():
-                zoom, (x, y), planned = work.get_nowait()
-                center = unproject((x + 0.5) * STEP_X, (y + 0.5) * STEP_Y, zoom)
+                zoom, key, center, planned = work.get_nowait()
                 await page.evaluate("""([center, zoom]) => {
                     auditMap.jumpTo({center, zoom});
                 }""", [center, zoom])
@@ -87,7 +109,7 @@ async def capture(args):
                 ids = await page.evaluate("""() => [...new Set(
                     auditMap.queryRenderedFeatures({layers: ["lines-color","lines-dash"]})
                     .map(f => f.properties.audit_feature).filter(i => i !== undefined))]""")
-                filename = f"z{zoom}-{x}-{y}.jpg"
+                filename = f"z{zoom}-{key}.jpg"
                 await page.locator(".maplibregl-canvas").screenshot(path=args.destination / filename, type="jpeg", quality=78)
                 results.append({"image": filename, "center": center, "zoom": zoom,
                                 "planned": sorted(planned), "visible": sorted(ids)})
@@ -110,7 +132,11 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--zoom", type=int, action="append", required=True)
     parser.add_argument("--feature", type=int, action="append")
+    parser.add_argument("--transitions", type=Path, action="append",
+                        help="capture audit finding centres, with the current report last")
+    parser.add_argument("--finding-kind", action="append", help="select finding types for focused captures")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--basemap", action="store_true")
+    parser.add_argument("--local", action="store_true")
     parser.add_argument("--url", default="http://127.0.0.1:18787/")
     asyncio.run(capture(parser.parse_args()))
