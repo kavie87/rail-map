@@ -206,7 +206,7 @@ def bubble_profile(points, edges, graph):
     return cutovers, services
 
 
-def fold_bubbles(graph):
+def fold_bubbles(graph, max_metres=24):
     """Fold aligned track alternatives between the same surveyed nodes."""
     by_terminal = defaultdict(list)
     for path in trace_paths(graph):
@@ -226,7 +226,7 @@ def fold_bubbles(graph):
             for reference, reference_edges, reference_cuts in kept:
                 if any(abs(x - y) > 18 for (_, x), (_, y) in zip(cutovers, reference_cuts)):
                     continue
-                if not parallels(reference, points):
+                if not parallels(reference, points, max_metres):
                     continue
                 for edge in reference_edges:
                     for membership in graph[edge].values():
@@ -237,6 +237,29 @@ def fold_bubbles(graph):
             else:
                 kept.append((points, edges, cutovers))
     return graph
+
+
+def consolidate_display_colours(graph):
+    """Check each final colour independently of adjacent service membership."""
+    colours = defaultdict(lambda: defaultdict(dict))
+    protected_gold = set()
+    for edge, profiles in graph.items():
+        for profile, members in profiles.items():
+            if {"T1", "BMT"} <= {service.code for service in members}:
+                protected_gold.add(edge)
+            for member in members:
+                colours[member.color][edge].setdefault(profile, set()).add(member)
+    combined = defaultdict(dict)
+    for roads in colours.values():
+        # Retain a previously confirmed shared T1/BMT centreline and keep
+        # tight turnout alternatives out of any adjacent colour-only fold.
+        for edge in protected_gold & roads.keys():
+            for profile, members in roads.pop(edge).items():
+                combined[edge].setdefault(profile, set()).update(members)
+        for edge, profiles in fold_bubbles(roads, max_metres=9).items():
+            for profile, members in profiles.items():
+                combined[edge].setdefault(profile, set()).update(members)
+    return combined
 
 
 def edge_paths(data):
@@ -256,7 +279,7 @@ def edge_paths(data):
             for a, b in zip(points, points[1:]):
                 edge = tuple(sorted((a, b)))
                 graphs[kind, loop][edge].setdefault(profile, set()).update(services)
-    return {key: fold_bubbles(split_collinear(graph)) if not key[1] else graph
+    return {key: consolidate_display_colours(fold_bubbles(split_collinear(graph))) if not key[1] else graph
             for key, graph in graphs.items()}
 
 
@@ -772,6 +795,57 @@ def match_strokes(strokes, rail):
             yield {**stroke, "coords": coords, "profile": profile}
 
 
+def restore_freight_link(features, rail):
+    """Replace the two obsolete Sefton freight approaches with the ARTC connection."""
+    chain = [135625126, 476195881, 181657910, 181657915, 476195903, 476195871, 476195868]
+    ways = {way["properties"]["id"]: way for way in rail}
+    if not set(chain) <= ways.keys():
+        return
+    ordered = ordered_ways(chain, ways)
+    if not ordered:
+        raise ValueError("The surveyed Sefton freight connection is disconnected")
+    _, paths = ordered
+    for anchor, former_end in ((paths[0][0], (151.016865, -33.886085)),
+                               (paths[-1][-1], (151.022875, -33.888654))):
+        edges = {}
+        adjacent = defaultdict(set)
+        for i, feature in enumerate(features):
+            if feature["properties"]["line"] != "FR":
+                continue
+            coords = canonical(feature["geometry"]["coordinates"])
+            for a, b in zip(coords, coords[1:]):
+                adjacent[a].add(b)
+                adjacent[b].add(a)
+                edges[tuple(sorted((a, b)))] = i
+        if len(adjacent[former_end]) != 1:
+            raise ValueError("The obsolete freight approach no longer has its surveyed dead end")
+        point, previous = former_end, None
+        discarded = set()
+        while metres(point, anchor) > 1:
+            following = adjacent[point] - {previous}
+            if len(following) != 1:
+                raise ValueError("The freight approach branches before its surveyed tie-in")
+            onward, = following
+            discarded.add(tuple(sorted((point, onward))))
+            previous, point = point, onward
+        tie_in = tuple(round(axis, 6) for axis in anchor)
+        affected = {edges[edge] for edge in discarded} | {edges[tuple(sorted((point, other)))]
+                                                            for other in adjacent[point]}
+        for i in sorted(affected, reverse=True):
+            feature = features.pop(i)
+            coords = canonical(feature["geometry"]["coordinates"])
+            remaining = {tuple(sorted(edge)) for edge in zip(coords, coords[1:])} - discarded
+            for path in trace_paths(remaining):
+                snapped = [tie_in if p == point else p for p in path]
+                features.append({**feature, "geometry": {"type": "LineString", "coordinates": snapped}})
+    freight = next(f["properties"] for f in features if f["properties"]["line"] == "FR")
+    for way_id, path in zip(chain, paths):
+        tags = ways[way_id]["properties"]
+        profile = ("freight", *way_profile(tags)[1:])
+        features.append({"type": "Feature", "properties": {**freight, **profile_dict(profile)},
+                         "geometry": {"type": "LineString", "coordinates": path}})
+
+
 def reconcile_regional_survey(regional, surveyed):
     """Resolve small coordinate differences in the legacy regional overlay."""
     grid = defaultdict(set)
@@ -892,6 +966,7 @@ def matched_source(data, rail, olympic, relations=None, regional=None, formation
          "geometry": {"type": "LineString", "coordinates": stroke["coords"]}}
         for stroke in match_strokes(strokes, rail)
     ]
+    restore_freight_link(features, rail)
     for paths in reviewed.values():
         features.extend(path for path in paths if "rail_usage" in path["properties"])
     if regional is not None:

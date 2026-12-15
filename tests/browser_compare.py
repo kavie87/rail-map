@@ -5,6 +5,8 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 LOCATIONS = {
+    "stanmore": (151.1642, -33.8947),
+    "regents-park-freight": (151.0221, -33.8886),
     "redfern-reversal": (151.198713, -33.891758),
     "light-rail-reversal": (151.205308, -33.879699),
     "granville-south": (151.007147, -33.825184),
@@ -28,7 +30,7 @@ LOCATIONS = {
 }
 
 HIGH_ZOOM = {"flemington", "strathfield", "blacktown", "cronulla", "campbelltown", "macarthur", "granville-harris-park",
-             "homebush-west", "church-street", "town-hall", "olympic-park"}
+             "homebush-west", "church-street", "town-hall", "olympic-park", "stanmore", "regents-park-freight"}
 
 
 async def verify_slot_ramp(page):
@@ -177,6 +179,14 @@ async def run(phase, destination, url, baseline, sites, neutral=False):
         if phase == "after":
             await verify_gold_filter(page)
             await verify_slot_ramp(page)
+            badge = await page.evaluate("""() => {
+                state.hasKey = true;
+                state.vehicles = Array.from({length: 354}, () => ({}));
+                setStatus();
+                return [$("status").textContent, $("status").classList.contains("live")];
+            }""")
+            assert badge == ["Live 354", True], badge
+            print("Verified live badge formatting with a simulated count.", flush=True)
             if not neutral:
                 await verify_shared_filter(page)
         print("Browser warnings:", *sorted(warnings), sep="\n", flush=True)

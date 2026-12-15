@@ -1,3 +1,40 @@
+# Stable release work in progress
+
+The display generator now checks each colour separately for close parallel
+alternatives with the same endpoints and infrastructure profile. This handles
+cases where the adjacent colours differ between two already-connected paths.
+It preserves unverified alternatives and all 576 shared T1/BMT edges.
+
+Regents Park is continuous through the surveyed Southern Sydney Freight Line
+and ARTC crossover into the Sefton–Chullora Goods Line. The overlay uses seven
+surveyed ways, including the grade-separated section, and removes the two
+obsolete ends without reclassifying the passenger fork. The freight graph
+went from four components to three. The two residual component findings
+remain under review. In particular, the apparent short gap near Marrickville
+is between different surveyed roads, and the available ARTC crossover
+connects them farther east.
+
+The live badge uses one normal space before the dynamic count. Other visible
+mojibake in the banner, train details and corridor popup was also corrected.
+All 65 automated tests pass. All 196 Olympic Park loop edges were preserved.
+Focused Chrome checks covered Regents Park, Stanmore, Burwood and Olympic
+Park. The browser also verified the separate T1 and BMT filters and the live
+badge format with a simulated count.
+
+The network audit covers 1,705 features and reports 32 sustained parallel
+candidates, zero shared-edge lane reversals and zero short lateral jumps.
+Twenty proximity candidates concern T9 and CCN. The previous audit already
+flagged them, but RC.8 retained their separate surveyed roads to remove a
+synthetic crossing. The two red strokes therefore still appear around
+Stanmore. The final colour-aware fold cannot safely replace these routes
+because the parallel section lacks two proven shared anchors in the display
+graph. This is a release blocker under the one-stroke acceptance criterion.
+
+Docker smoke testing could not run because Docker is unavailable in this
+workspace. No live TfNSW credential or local feed configuration was available.
+The last published main image remains the RC.8 build. Stable v1.1.0 has not
+been published.
+
 # RC.8 railway lane and junction validation
 
 ## Geometry

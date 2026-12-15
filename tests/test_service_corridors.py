@@ -4,7 +4,7 @@ import random
 import unittest
 from pathlib import Path
 
-from build_service_corridors import apply_formation, build, matched_source
+from build_service_corridors import Service, apply_formation, build, consolidate_display_colours, matched_source
 from colours import COLOURS
 from match_rail import compatible
 from server import LINES_PATH, decode_feed, decode_trips, gtfs_realtime_pb2
@@ -31,6 +31,41 @@ def point(x, y=0):
 
 
 class ServiceOverlayTests(unittest.TestCase):
+    def test_final_colour_fold_works_independently_of_companion_colours(self):
+        a, b, c, d = map(tuple, (point(0), point(240), point(120), point(120, 4)))
+        profile = ("passenger", "no", "no", "0")
+        red = Service("T9", "north", "", "Northern", "", 0)
+        coast = Service("CCN", "central", "", "Central Coast", "", 0)
+        gold = Service("T1", "west", "", "Western", "", 0)
+        west, east = map(tuple, (point(-50), point(290)))
+        approaches = {(west, a): {profile: {red, coast}}, (b, east): {profile: {red, coast}}}
+        graph = {(a, c): {profile: {red, gold}}, (c, b): {profile: {red}},
+                 (a, d): {profile: {coast}}, (d, b): {profile: {coast}}, **approaches}
+        folded = consolidate_display_colours(graph)
+        self.assertEqual(folded, {(a, c): {profile: {red, coast, gold}}, (c, b): {profile: {red, coast}},
+                                  **approaches})
+
+    def test_regents_park_dedicated_freight_follows_surveyed_connection(self):
+        data = json.loads((ROOT / "public/service-corridors.geojson").read_bytes())
+        graph = {}
+        for feature in data["features"]:
+            if feature["properties"]["line"] != "FR":
+                continue
+            points = list(map(tuple, feature["geometry"]["coordinates"]))
+            for a, b in zip(points, points[1:]):
+                graph.setdefault(a, set()).add(b)
+                graph.setdefault(b, set()).add(a)
+        anchors = [(151.015806, -33.88593), (151.023296, -33.888793),
+                   (151.035827, -33.88644), (151.036653, -33.886008)]
+        seen, pending = set(), [anchors[0]]
+        while pending:
+            point = pending.pop()
+            if point not in seen:
+                seen.add(point)
+                pending.extend(graph[point] - seen)
+        self.assertTrue(set(anchors) <= seen)
+        self.assertNotIn((151.022875, -33.888654), graph)
+
     def test_exact_and_reversed_geometry_preserve_route_ids(self):
         path = [point(0), point(100), point(200)]
         result, = overlay(rail("T4", path), rail("T4", path),

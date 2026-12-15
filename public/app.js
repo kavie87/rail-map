@@ -862,7 +862,7 @@ function setStatus() {
     button.classList.add("bad");
     return;
   }
-  button.textContent = `Live Â· ${state.vehicles.length}`;
+  button.textContent = `Live ${state.vehicles.length}`;
   button.classList.add("live");
 }
 
@@ -870,7 +870,7 @@ function setBanner() {
   const banner = $("banner");
   const parts = [];
   if (state.message && state.hasKey && !state.vehicles.length) parts.push(state.message);
-  if (state.feedErrors.length) parts.push(state.feedErrors.join(" Â· "));
+  if (state.feedErrors.length) parts.push(state.feedErrors.join(" · "));
   banner.hidden = parts.length === 0;
   banner.textContent = parts.join(" ");
 }
@@ -1226,7 +1226,7 @@ function onLightMap() {
 }
 
 function clock(unix) {
-  if (!unix) return "â€”";
+  if (!unix) return "—";
   return new Date(unix * 1000).toLocaleTimeString("en-AU", {
     hour: "2-digit",
     minute: "2-digit",
@@ -1236,7 +1236,7 @@ function clock(unix) {
 }
 
 function seenAt(unix) {
-  if (!unix) return "â€”";
+  if (!unix) return "—";
   return new Date(unix * 1000).toLocaleString("en-AU", {
     hour: "2-digit",
     minute: "2-digit",
@@ -1258,20 +1258,20 @@ function delayLabel(seconds) {
 
 function fillFacts(vehicle) {
   $("fact-head").textContent = tripTitle(vehicle);
-  $("fact-run").textContent = vehicle.run || "â€”";
+  $("fact-run").textContent = vehicle.run || "—";
   $("fact-run").style.color = popColour(colourFor(vehicle.line, vehicle.color));
-  $("fact-train").textContent = vehicle.train || "â€”";
+  $("fact-train").textContent = vehicle.train || "—";
   const consist = vehicle.consist || "";
   $("fact-consist").textContent = consist.includes(".")
-    ? consist.split(".").join(" Â· ")
-    : (consist || "â€”");
-  $("fact-cars").textContent = vehicle.cars ? `${vehicle.cars} cars` : "â€”";
+    ? consist.split(".").join(" · ")
+    : (consist || "—");
+  $("fact-cars").textContent = vehicle.cars ? `${vehicle.cars} cars` : "—";
   const route = vehicle.line
-    ? [vehicle.line, vehicle.routeId].filter(Boolean).join(" Â· ")
-    : (vehicle.name || vehicle.routeId || "â€”");
+    ? [vehicle.line, vehicle.routeId].filter(Boolean).join(" · ")
+    : (vehicle.name || vehicle.routeId || "—");
   $("fact-route").textContent = route;
   $("fact-position").textContent = `${Number(vehicle.lat).toFixed(5)}, ${Number(vehicle.lon).toFixed(5)}`;
-  const bearing = vehicle.bearing == null ? "â€”" : `${Math.round(vehicle.bearing)}Â°`;
+  const bearing = vehicle.bearing == null ? "—" : `${Math.round(vehicle.bearing)}°`;
   const speed = vehicle.speed == null ? "" : `${vehicle.speed} km/h`;
   $("fact-move").textContent = speed ? `${bearing} / ${speed}` : bearing;
   $("fact-seen").textContent = seenAt(vehicle.timestamp);
@@ -1334,11 +1334,11 @@ function renderTimetable(stops, indexing) {
 async function loadTimetable(vehicle) {
   const list = $("timetable");
   if (!vehicle.tripId) {
-    $("fact-near").textContent = "â€”";
+    $("fact-near").textContent = "—";
     list.innerHTML = `<li class="muted">No timetable for this working.</li>`;
     return;
   }
-  list.innerHTML = `<li class="muted">Loading timetableâ€¦</li>`;
+  list.innerHTML = `<li class="muted">Loading timetable…</li>`;
   try {
     const params = new URLSearchParams({
       trip: vehicle.tripId,
@@ -1348,7 +1348,7 @@ async function loadTimetable(vehicle) {
     const response = await fetch(`/api/trip?${params}`, { cache: "no-store" });
     const payload = await response.json();
     if (state.selectedId !== vehicle.id) return;
-    $("fact-near").textContent = payload.near || "â€”";
+    $("fact-near").textContent = payload.near || "—";
     renderTimetable(payload.stops || [], payload.indexing);
   } catch {
     if (state.selectedId !== vehicle.id) return;
@@ -1358,7 +1358,7 @@ async function loadTimetable(vehicle) {
 
 function showDetail(vehicle) {
   $("detail").hidden = false;
-  $("fact-near").textContent = "â€”";
+  $("fact-near").textContent = "—";
   fillFacts(vehicle);
   loadTimetable(vehicle);
   if (mapReady) map.resize();
@@ -1696,7 +1696,7 @@ function bindMapEvents() {
     const props = lines[0].properties;
     const diag = new URLSearchParams(location.search).has("diag");
     const detail = diag
-      ? `<div class="muted">Corridor ${esc(props.corridor)} Â· lane ${esc(props.lane)} of ${esc(props.lanes)} Â· ${esc(props.match || "")}</div>
+      ? `<div class="muted">Corridor ${esc(props.corridor)} · lane ${esc(props.lane)} of ${esc(props.lanes)} · ${esc(props.match || "")}</div>
          <div class="muted">${esc(props.routes || "")}</div>`
       : "";
     popup.setLngLat(event.lngLat).setHTML(
