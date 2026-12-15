@@ -1,39 +1,40 @@
-# Stable release work in progress
+# Stable v1.1.0
 
-The display generator now checks each colour separately for close parallel
-alternatives with the same endpoints and infrastructure profile. This handles
-cases where the adjacent colours differ between two already-connected paths.
-It preserves unverified alternatives and all 576 shared T1/BMT edges.
+T9 and CCN use one #D21F2F stroke on the shared Inner West corridor from
+the surveyed Newtown crossover to the existing common alignment at
+Strathfield. The display overlay follows the surveyed route through the
+junction and preserves both route identifiers and filters. The Central
+approaches and the Hornsby terminating and through roads remain separate.
+The change applies to display geometry. Live routing inputs are unchanged.
 
-Regents Park is continuous through the surveyed Southern Sydney Freight Line
-and ARTC crossover into the Sefton–Chullora Goods Line. The overlay uses seven
-surveyed ways, including the grade-separated section, and removes the two
-obsolete ends without reclassifying the passenger fork. The freight graph
-went from four components to three. The two residual component findings
-remain under review. In particular, the apparent short gap near Marrickville
-is between different surveyed roads, and the available ARTC crossover
-connects them farther east.
+The full-network audit inspected 1,682 generated features across 22 service
+identifiers. It reported zero shared-edge lane reversals, zero short lateral
+jumps, and 18 proximity candidates compared with 32 before the correction.
+Six red pairs remain on the separate Central and Hornsby approaches. The
+other 12 are existing turnout, loop, legacy source and variant candidates.
+The audit retains 101 raw offset transitions, 15 separate service components
+and nine terminal-reference findings for inspection. The gold T1/BMT and
+Olympic Park balloon retain all 576 and 196 respective edges from RC.8.
 
-The live badge uses one normal space before the dynamic count. Other visible
-mojibake in the banner, train details and corridor popup was also corrected.
-All 65 automated tests pass. All 196 Olympic Park loop edges were preserved.
-Focused Chrome checks covered Regents Park, Stanmore, Burwood and Olympic
-Park. The browser also verified the separate T1 and BMT filters and the live
-badge format with a simulated count.
+The Regents Park freight link follows the Southern Sydney Freight Line and
+the ARTC crossover onto the Sefton–Chullora Goods Line. Its two obsolete
+ends were removed using surveyed tie-ins. The resulting freight graph has
+three components. Near Marrickville the two short-gap endpoints are on
+different surveyed roads with a separate crossover farther east.
 
-The network audit covers 1,705 features and reports 32 sustained parallel
-candidates, zero shared-edge lane reversals and zero short lateral jumps.
-Twenty proximity candidates concern T9 and CCN. The previous audit already
-flagged them, but RC.8 retained their separate surveyed roads to remove a
-synthetic crossing. The two red strokes therefore still appear around
-Stanmore. The final colour-aware fold cannot safely replace these routes
-because the parallel section lacks two proven shared anchors in the display
-graph. This is a release blocker under the one-stroke acceptance criterion.
+The live badge displays a normal space after Live and retains its original
+count source. Browser checks verified a single red stroke on the shared
+corridor, the Newtown and Hornsby approaches, and the Stanmore stroke with
+either service enabled, both enabled, and both disabled. Focused checks
+also covered Burwood, Regents Park and the T1/BMT filter. All 66 automated
+tests passed. The image build runs a packaged-server smoke test before
+publishing. That test also passed against the local server. No TfNSW key was
+available for a real feed test.
 
-Docker smoke testing could not run because Docker is unavailable in this
-workspace. No live TfNSW credential or local feed configuration was available.
-The last published main image remains the RC.8 build. Stable v1.1.0 has not
-been published.
+The rollback reference is `rollback/pre-v1.1.0`, at RC.8 main commit
+`dd9dfcec3e441b54e5ff00c372559f797321283c`. The previous main image is
+`ghcr.io/kavie87/rail-map@sha256:4394ec7c9020ba592d9e25efa169ab8cdd5337c158f07b3c09dcf60726154793`.
+The existing `v1.1.0-rc.8` image also provides a versioned rollback.
 
 # RC.8 railway lane and junction validation
 

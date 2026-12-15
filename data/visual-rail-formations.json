@@ -35,16 +35,15 @@
     "max_metres": 25
   },
   {
-    "name": "Redfern to Strathfield same-colour Northern and Central Coast services",
-    "source": "osm-8014084",
-    "keep_through": 1254278553,
-    "alignment": "osm-9697191",
-    "alignment_from": 1083218091,
-    "alignment_through": 525682927,
-    "resume_after": 525682927,
-    "source_node": 8744217920,
-    "replacement_node": 1576401449,
-    "max_metres": 18
+    "name": "Northern and Central Coast shared formation via the surveyed Newtown crossover",
+    "source": "osm-9697191",
+    "alignment": "osm-8014084",
+    "first_way": 389402562,
+    "first_alignment_way": 697769421,
+    "connector_ways": [
+      144055017
+    ],
+    "last_way": 525682927
   },
   {
     "name": "Homebush\u2013Strathfield passenger formation",

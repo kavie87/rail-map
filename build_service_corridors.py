@@ -331,6 +331,7 @@ def bundle_continuations(graph):
             if turn > 27:
                 continue
             shared = set()
+            route_count = 0
             profiles_a, profiles_b = roads[a], roads[b]
             pairs = [(profiles_a[profile], profiles_b[profile])
                      for profile in profiles_a.keys() & profiles_b.keys()]
@@ -343,14 +344,19 @@ def bundle_continuations(graph):
                            for side in (first, second))
                 shared.update(colour_of("T1") if gold and service.code == "BMT" else service.color
                               for service in first & second)
+                route_count += len(first & second)
             if len(shared) >= 2:
-                candidates[a].append(b)
-                candidates[b].append(a)
+                candidates[a].append((route_count, b))
+                candidates[b].append((route_count, a))
+        preferred = {}
         for a, options in candidates.items():
-            if len(options) == 1:
-                b, = options
-                if candidates[b] == [a]:
-                    through[a, node] = b
+            score = max(count for count, _ in options)
+            best = [b for count, b in options if count == score]
+            if len(best) == 1:
+                preferred[a] = best[0]
+        for a, b in preferred.items():
+            if preferred.get(b) == a:
+                through[a, node] = b
     return through
 
 
@@ -371,7 +377,7 @@ def emit(graph, loop):
         shared_gold_on_path = any({"T1", "BMT"} <= {service.code for service in services}
                                   for section in sections for services in section.values())
         order = sorted(ORDER, key=color_key)
-        if shared_gold_on_path:
+        if shared_gold_on_path or (colour_of("BMT") in drawable and colour_of("T9") in drawable):
             order.remove("BMT")
             order.insert(order.index("T1") + 1, "BMT")
         ranks = {}

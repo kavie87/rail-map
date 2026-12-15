@@ -148,7 +148,7 @@ class DisplaySpacingTests(unittest.TestCase):
             if longitude > 151.103:
                 red = [lat for lat, p in found if p["line"] == "T9"]
                 self.assertEqual(len(red), 1)
-                self.assertGreater(gold[0], red[0])
+                self.assertEqual(gold[0], red[0])
                 self.assertGreater(red[0], cyan[0])
 
 

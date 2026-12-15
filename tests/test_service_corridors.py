@@ -31,6 +31,26 @@ def point(x, y=0):
 
 
 class ServiceOverlayTests(unittest.TestCase):
+    def test_stanmore_and_inner_west_have_one_red_stroke_with_both_services(self):
+        data = json.loads((ROOT / "public/service-corridors.geojson").read_bytes())
+        for longitude, latitude in ((151.1642, -33.8943), (151.15, -33.8931),
+                                    (151.125, -33.8873), (151.104, -33.877)):
+            with self.subTest(longitude=longitude):
+                hits = []
+                for feature in data["features"]:
+                    props = feature["properties"]
+                    if props["color"] != "#D21F2F":
+                        continue
+                    coords = feature["geometry"]["coordinates"]
+                    for (x, y), (xx, yy) in zip(coords, coords[1:]):
+                        if min(x, xx) <= longitude < max(x, xx):
+                            crossing = y + (longitude - x) * (yy - y) / (xx - x)
+                            if abs(crossing - latitude) < 0.001:
+                                hits.append(props)
+                shared, = hits
+                self.assertEqual(set(shared["service_ids"]), {"T9", "CCN"})
+                self.assertEqual(set(shared["route_ids"]), {"osm-9697191", "osm-8014084"})
+
     def test_final_colour_fold_works_independently_of_companion_colours(self):
         a, b, c, d = map(tuple, (point(0), point(240), point(120), point(120, 4)))
         profile = ("passenger", "no", "no", "0")

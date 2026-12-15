@@ -5,7 +5,9 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 LOCATIONS = {
-    "stanmore": (151.1642, -33.8947),
+    "stanmore": (151.1642, -33.8943),
+    "newtown-red-fork": (151.189248, -33.895501),
+    "hornsby-red-fork": (151.0987, -33.7019),
     "regents-park-freight": (151.0221, -33.8886),
     "redfern-reversal": (151.198713, -33.891758),
     "light-rail-reversal": (151.205308, -33.879699),
@@ -179,6 +181,21 @@ async def run(phase, destination, url, baseline, sites, neutral=False):
         if phase == "after":
             await verify_gold_filter(page)
             await verify_slot_ramp(page)
+            if "stanmore" in sites:
+                await page.evaluate("auditMap.jumpTo({center: [151.1642, -33.8943], zoom: 18})")
+                for selection in (["T9"], ["CCN"], ["T9", "CCN"], []):
+                    await page.evaluate("selected => {state.lines = new Set(selected); applyMap();}", selection)
+                    await page.wait_for_function("""enabled => {
+                        const box = auditMap.getCanvas();
+                        const center = [box.clientWidth / 2, box.clientHeight / 2];
+                        const strokes = auditMap.queryRenderedFeatures(
+                          [[center[0] - 20, center[1] - 20], [center[0] + 20, center[1] + 20]],
+                          {layers: ["lines-color"]}
+                        );
+                        return enabled ? strokes.length > 0 && strokes.every(f => f.properties.routes === "T9,CCN")
+                          : strokes.length === 0;
+                    }""", arg=bool(selection), timeout=10000)
+                print("Verified the Stanmore stroke under either filter, both filters, and neither filter.", flush=True)
             badge = await page.evaluate("""() => {
                 state.hasKey = true;
                 state.vehicles = Array.from({length: 354}, () => ({}));
